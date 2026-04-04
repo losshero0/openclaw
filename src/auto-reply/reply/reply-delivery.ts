@@ -61,10 +61,6 @@ export function normalizeReplyPayloadDirectives(params: {
   };
 }
 
-const hasRenderableMedia = (payload: ReplyPayload): boolean =>
-  Boolean(payload.mediaUrl) || (payload.mediaUrls?.length ?? 0) > 0 || Boolean(payload.sticker);
-
-
 export function createBlockReplyDeliveryHandler(params: {
   onBlockReply: (payload: ReplyPayload, context?: BlockReplyContext) => Promise<void> | void;
   currentMessageId?: string;
@@ -114,10 +110,16 @@ export function createBlockReplyDeliveryHandler(params: {
     const blockHasMedia = resolveSendableOutboundReplyParts(blockPayload).hasMedia;
 
     // Skip empty payloads unless they have audioAsVoice flag (need to track it).
-    if (!blockPayload.text && !blockHasMedia && !blockPayload.audioAsVoice) {
+    // Also keep sticker-only payloads (sticker is not counted in blockHasMedia).
+    if (
+      !blockPayload.text &&
+      !blockHasMedia &&
+      !blockPayload.audioAsVoice &&
+      !blockPayload.sticker
+    ) {
       return;
     }
-    if (normalized.isSilent && !blockHasMedia) {
+    if (normalized.isSilent && !blockHasMedia && !blockPayload.sticker) {
       return;
     }
 
