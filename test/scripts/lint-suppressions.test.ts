@@ -79,6 +79,8 @@ describe("production lint suppressions", () => {
   it("keeps the intentional production suppression tail on an explicit allowlist", () => {
     expect(summarizeSuppressions(collectProductionLintSuppressions())).toEqual([
       "extensions/browser/src/browser/pw-tools-core.interactions.ts|@typescript-eslint/no-implied-eval|2",
+      "extensions/wecom/src/openclaw-compat.ts|typescript/no-explicit-any|2",
+      "extensions/wecom/src/webhook/helpers.ts|typescript/no-explicit-any|1",
       "scripts/e2e/mcp-channels-harness.ts|unicorn/prefer-add-event-listener|1",
       "src/agents/agent-scope.ts|no-control-regex|1",
       "src/agents/pi-embedded-runner/run/images.ts|no-control-regex|1",
@@ -99,6 +101,18 @@ describe("production lint suppressions", () => {
     );
 
     expect(anySuppressions).toEqual([
+      {
+        file: "extensions/wecom/src/openclaw-compat.ts",
+        rule: "typescript/no-explicit-any",
+      },
+      {
+        file: "extensions/wecom/src/openclaw-compat.ts",
+        rule: "typescript/no-explicit-any",
+      },
+      {
+        file: "extensions/wecom/src/webhook/helpers.ts",
+        rule: "typescript/no-explicit-any",
+      },
       {
         file: "src/agents/tools/common.ts",
         rule: "typescript/no-explicit-any",
