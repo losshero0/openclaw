@@ -84,7 +84,6 @@ See the [Voxtral TTS documentation](https://docs.mistral.ai/capabilities/audio/t
         mistral: {
           voice: "gb_oliver_excited",
           model: "voxtral-mini-tts-2603",
-          speed: 1.0,
           apiKey: "mistral_api_key",
           baseUrl: "https://api.mistral.ai/v1",
         },
@@ -99,7 +98,6 @@ See the [Voxtral TTS documentation](https://docs.mistral.ai/capabilities/audio/t
 - Mistral auth uses `MISTRAL_API_KEY` for models, Voxtral transcription, and Voxtral TTS.
 - `openclaw onboard --auth-choice mistral-api-key` makes the same key available to Mistral TTS. Set `messages.tts.provider` to `"mistral"` or use `/tts provider mistral`; no separate TTS API key is required.
 - TTS base URL defaults to `https://api.mistral.ai/v1` and inherits `models.providers.mistral.baseUrl` when set. Override with `messages.tts.providers.mistral.baseUrl` or `MISTRAL_TTS_BASE_URL`.
-- `speed` adjusts playback rate (e.g. `1.0` = normal). Omit to use the Voxtral API default.
 - Model-driven directives support `voice` / `mistralVoiceId` and `model` / `mistralModelId` overrides per reply.
 - Onboarding default model is `mistral/mistral-large-latest`.
 - Media-understanding default audio model for Mistral is `voxtral-mini-latest`.
