@@ -87,7 +87,7 @@ export function normalizeReplyPayloadsForDelivery(
     if (parsed.isSilent && mergedMedia.length === 0) {
       continue;
     }
-    if (!isRenderablePayload(next)) {
+    if (!isRenderablePayload(next) && !next.sticker) {
       continue;
     }
     normalized.push(next);
