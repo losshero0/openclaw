@@ -147,8 +147,9 @@ export function createBlockReplyDeliveryHandler(params: {
       // final response. Media/sticker content cannot be reconstructed later, so send it
       // immediately and let the assistant's final text arrive through the normal
       // final-reply path.
-      params.directlySentBlockKeys.add(createBlockReplyContentKey(blockPayload));
-      await params.onBlockReply({ ...blockPayload, text: undefined });
+      const strippedPayload = { ...blockPayload, text: undefined };
+      params.directlySentBlockKeys.add(createBlockReplyContentKey(strippedPayload));
+      await params.onBlockReply(strippedPayload);
     }
     // When streaming is disabled entirely, text-only blocks are accumulated in final text.
   };
