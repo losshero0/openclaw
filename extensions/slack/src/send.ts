@@ -63,6 +63,7 @@ type SlackSendOpts = {
   mediaReadFile?: (filePath: string) => Promise<Buffer>;
   client?: WebClient;
   threadTs?: string;
+  replyBroadcast?: boolean;
   identity?: SlackSendIdentity;
   blocks?: (Block | KnownBlock)[];
 };
@@ -102,6 +103,7 @@ async function postSlackMessageBestEffort(params: {
   channelId: string;
   text: string;
   threadTs?: string;
+  replyBroadcast?: boolean;
   identity?: SlackSendIdentity;
   blocks?: (Block | KnownBlock)[];
 }) {
@@ -109,6 +111,7 @@ async function postSlackMessageBestEffort(params: {
     channel: params.channelId,
     text: params.text,
     thread_ts: params.threadTs,
+    ...(params.replyBroadcast !== undefined ? { reply_broadcast: params.replyBroadcast } : {}),
     ...(params.blocks?.length ? { blocks: params.blocks } : {}),
   };
   const postChatMessage = params.client.chat.postMessage.bind(params.client.chat);
@@ -348,6 +351,7 @@ export async function sendMessageSlack(
       channelId,
       text: fallbackText,
       threadTs: opts.threadTs,
+      replyBroadcast: opts.replyBroadcast,
       identity: opts.identity,
       blocks,
     });
@@ -406,12 +410,14 @@ export async function sendMessageSlack(
       lastMessageId = response.ts ?? lastMessageId;
     }
   } else {
-    for (const chunk of resolvedChunks.length ? resolvedChunks : [""]) {
+    for (let i = 0; i < (resolvedChunks.length || 1); i++) {
+      const chunk = resolvedChunks[i] ?? "";
       const response = await postSlackMessageBestEffort({
         client,
         channelId,
         text: chunk,
         threadTs: opts.threadTs,
+        replyBroadcast: opts.replyBroadcast && i === 0,
         identity: opts.identity,
       });
       lastMessageId = response.ts ?? lastMessageId;
