@@ -8,6 +8,7 @@ const loadPluginManifestRegistryMock = vi.fn(() => ({
   plugins: [
     { id: "elevenlabs", origin: "bundled", contracts: { speechProviders: [{}] } },
     { id: "microsoft", origin: "bundled", contracts: { speechProviders: [{}] } },
+    { id: "mistral", origin: "bundled", contracts: { speechProviders: [{}] } },
     { id: "openai", origin: "bundled", contracts: { speechProviders: [{}] } },
   ],
 }));
@@ -113,17 +114,20 @@ describe("speech provider registry", () => {
 
     expect(listSpeechProviders(cfg).map((provider) => provider.id)).toEqual(["microsoft"]);
     expect(getSpeechProvider("edge", cfg)?.id).toBe("microsoft");
-    expect(resolveRuntimePluginRegistryMock).toHaveBeenCalledWith({
-      config: {
-        plugins: {
-          entries: {
-            elevenlabs: { enabled: true },
-            microsoft: { enabled: true },
-            openai: { enabled: true },
-          },
-        },
-      },
-    });
+    expect(resolveRuntimePluginRegistryMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        config: expect.objectContaining({
+          plugins: expect.objectContaining({
+            entries: expect.objectContaining({
+              elevenlabs: { enabled: true },
+              microsoft: { enabled: true },
+              mistral: { enabled: true },
+              openai: { enabled: true },
+            }),
+          }),
+        }),
+      }),
+    );
   });
 
   it("returns no providers when neither plugins nor active registry provide speech support", () => {

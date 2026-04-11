@@ -9,7 +9,7 @@ title: "Text-to-Speech"
 
 # Text-to-speech (TTS)
 
-OpenClaw can convert outbound replies into audio using ElevenLabs, Microsoft, MiniMax, or OpenAI.
+OpenClaw can convert outbound replies into audio using ElevenLabs, Microsoft, MiniMax, OpenAI, or Mistral.
 It works anywhere OpenClaw can send audio.
 
 ## Supported services
@@ -18,6 +18,7 @@ It works anywhere OpenClaw can send audio.
 - **Microsoft** (primary or fallback provider; current bundled implementation uses `node-edge-tts`)
 - **MiniMax** (primary or fallback provider; uses the T2A v2 API)
 - **OpenAI** (primary or fallback provider; also used for summaries)
+- **Mistral** (primary or fallback provider; uses Voxtral TTS and can reuse your Mistral provider auth)
 
 ### Microsoft speech notes
 
@@ -34,17 +35,22 @@ or ElevenLabs.
 
 ## Optional keys
 
-If you want OpenAI, ElevenLabs, or MiniMax:
+If you want OpenAI, ElevenLabs, MiniMax, or Mistral:
 
 - `ELEVENLABS_API_KEY` (or `XI_API_KEY`)
 - `MINIMAX_API_KEY`
 - `OPENAI_API_KEY`
+- `MISTRAL_API_KEY`
 
 Microsoft speech does **not** require an API key.
 
-If multiple providers are configured, the selected provider is used first and the others are fallback options.
+If multiple providers are configured, the selected provider is tried first. If it fails, OpenClaw automatically falls back through the remaining configured providers in `autoSelectOrder` (openai → mistral → elevenlabs → microsoft → minimax by default). There is no explicit fallback config; any provider that passes its `isConfigured` check is eligible.
 Auto-summary uses the configured `summaryModel` (or `agents.defaults.model.primary`),
 so that provider must also be authenticated if you enable summaries.
+
+If you already configured an API key for models from OpenAI, Mistral or MiniMax,
+OpenClaw can reuse that same auth for TTS. You do not need to copy the
+key into `messages.tts.providers.<provider>.apiKey` unless you want a TTS-specific override.
 
 ## Service links
 
@@ -52,6 +58,7 @@ so that provider must also be authenticated if you enable summaries.
 - [OpenAI Audio API reference](https://platform.openai.com/docs/api-reference/audio)
 - [ElevenLabs Text to Speech](https://elevenlabs.io/docs/api-reference/text-to-speech)
 - [ElevenLabs Authentication](https://elevenlabs.io/docs/api-reference/authentication)
+- [Mistral Voxtral TTS](https://docs.mistral.ai/capabilities/audio/text_to_speech)
 - [MiniMax T2A v2 API](https://platform.minimaxi.com/document/T2A%20V2)
 - [node-edge-tts](https://github.com/SchneeHertz/node-edge-tts)
 - [Microsoft Speech output formats](https://learn.microsoft.com/azure/ai-services/speech-service/rest-text-to-speech#audio-outputs)
@@ -116,6 +123,32 @@ Full schema is in [Gateway configuration](/gateway/configuration).
             useSpeakerBoost: true,
             speed: 1.0,
           },
+        },
+      },
+    },
+  },
+}
+```
+
+### Mistral with shared provider auth
+
+Reuses the Mistral API key already configured for models. OpenAI TTS is
+disabled so it does not appear in the fallback order even though
+`OPENAI_API_KEY` is set.
+
+```json5
+{
+  messages: {
+    tts: {
+      auto: "always",
+      provider: "mistral",
+      providers: {
+        mistral: {
+          model: "voxtral-mini-tts-2603",
+          voice: "gb_oliver_excited",
+        },
+        openai: {
+          enabled: false,
         },
       },
     },
@@ -238,7 +271,7 @@ Then run:
   - `tagged` only sends audio when the reply includes `[[tts]]` tags.
 - `enabled`: legacy toggle (doctor migrates this to `auto`).
 - `mode`: `"final"` (default) or `"all"` (includes tool/block replies).
-- `provider`: speech provider id such as `"elevenlabs"`, `"microsoft"`, `"minimax"`, or `"openai"` (fallback is automatic).
+- `provider`: speech provider id such as `"elevenlabs"`, `"microsoft"`, `"minimax"`, `"mistral"`, or `"openai"` (fallback is automatic).
 - If `provider` is **unset**, OpenClaw uses the first configured speech provider in registry auto-select order.
 - Legacy `provider: "edge"` still works and is normalized to `microsoft`.
 - `summaryModel`: optional cheap model for auto-summary; defaults to `agents.defaults.model.primary`.
@@ -268,6 +301,10 @@ Then run:
 - `providers.minimax.speed`: playback speed `0.5..2.0` (default 1.0).
 - `providers.minimax.vol`: volume `(0, 10]` (default 1.0; must be greater than 0).
 - `providers.minimax.pitch`: pitch shift `-12..12` (default 0).
+- `providers.mistral.baseUrl`: override Mistral TTS endpoint (default `https://api.mistral.ai/v1`, env: `MISTRAL_TTS_BASE_URL`; also inherits `models.providers.mistral.baseUrl` when set).
+- `providers.mistral.model`: Voxtral TTS model (default `voxtral-mini-tts-2603`).
+- `providers.mistral.voice`: Voxtral voice name (e.g. `gb_oliver_excited`). See [Voxtral TTS docs](https://docs.mistral.ai/capabilities/audio/text_to_speech) for available voices.
+- `providers.openai.enabled`: allow OpenAI TTS usage (default `true`). Set to `false` to exclude OpenAI from TTS and fallback while keeping the API key available for models.
 - `providers.microsoft.enabled`: allow Microsoft speech usage (default `true`; no API key).
 - `providers.microsoft.voice`: Microsoft neural voice name (e.g. `en-US-MichelleNeural`).
 - `providers.microsoft.lang`: language code (e.g. `en-US`).
@@ -302,9 +339,10 @@ Here you go.
 
 Available directive keys (when enabled):
 
-- `provider` (registered speech provider id, for example `openai`, `elevenlabs`, `minimax`, or `microsoft`; requires `allowProvider: true`)
-- `voice` (OpenAI voice) or `voiceId` (ElevenLabs / MiniMax)
-- `model` (OpenAI TTS model, ElevenLabs model id, or MiniMax model)
+- `provider` (registered speech provider id, for example `openai`, `elevenlabs`, `minimax`, `mistral`, or `microsoft`; requires `allowProvider: true`)
+- `voice` (OpenAI or Mistral voice) or `voiceId` (ElevenLabs / MiniMax)
+- `mistralVoiceId` / `mistralModelId` (Mistral-specific aliases for `voice` / `model`)
+- `model` (OpenAI TTS model, ElevenLabs model id, MiniMax model, or Mistral model)
 - `stability`, `similarityBoost`, `style`, `speed`, `useSpeakerBoost`
 - `vol` / `volume` (MiniMax volume, 0-10)
 - `pitch` (MiniMax pitch, -12 to 12)
@@ -363,6 +401,7 @@ These override `messages.tts.*` for that host.
   - 48kHz / 64kbps is a good voice message tradeoff.
 - **Other channels**: MP3 (`mp3_44100_128` from ElevenLabs, `mp3` from OpenAI).
   - 44.1kHz / 128kbps is the default balance for speech clarity.
+- **Mistral**: Opus voice messages (Feishu / Matrix / Telegram / WhatsApp) or MP3 (other channels), matching the OpenAI/ElevenLabs pattern. Telephony output uses WAV decoded to s16le PCM internally.
 - **MiniMax**: MP3 (`speech-2.8-hd` model, 32kHz sample rate). Voice-note format not natively supported; use OpenAI or ElevenLabs for guaranteed Opus voice messages.
 - **Microsoft**: uses `microsoft.outputFormat` (default `audio-24khz-48kbitrate-mono-mp3`).
   - The bundled transport accepts an `outputFormat`, but not all formats are available from the service.
