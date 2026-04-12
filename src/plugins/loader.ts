@@ -1109,6 +1109,8 @@ export function loadOpenClawPlugins(options: PluginLoadOptions = {}): PluginRegi
     env,
     cfg,
     normalized,
+    // oxlint-disable-next-line no-unused-vars -- referenced by build-injected diagnostic log
+    activationSourceConfig,
     activationSource,
     autoEnabledReasons,
     onlyPluginIds,
