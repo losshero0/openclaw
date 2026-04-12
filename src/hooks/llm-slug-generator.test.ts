@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // Mock the heavy dependencies so we only test timeout resolution
 vi.mock("../agents/agent-scope.js", () => ({
@@ -27,6 +27,10 @@ vi.mock("node:fs/promises", () => ({
 const { generateSlugViaLLM } = await import("./llm-slug-generator.js");
 
 describe("llm-slug-generator timeout", () => {
+  beforeEach(() => {
+    runEmbeddedPiAgentMock.mockClear();
+  });
+
   it("uses 15s default timeout when no config is set", async () => {
     runEmbeddedPiAgentMock.mockResolvedValue({ payloads: [{ text: "test-slug" }] });
 
