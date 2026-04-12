@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createBackupArchive } from "../infra/backup-create.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../test-utils/temp-home.js";
 import * as backupShared from "./backup-shared.js";
@@ -175,8 +176,6 @@ describe("backup commands", () => {
       await fs.writeFile(path.join(stateDir, "state.txt"), "state\n", "utf8");
       await fs.writeFile(path.join(externalWorkspace, "SOUL.md"), "# external\n", "utf8");
 
-      const runtime = createRuntime();
-
       const nowMs = Date.UTC(2026, 2, 9, 0, 0, 0);
       vi.spyOn(backupShared, "resolveBackupPlanFromDisk").mockResolvedValue(
         await resolveBackupPlanFromPaths({
@@ -203,7 +202,7 @@ describe("backup commands", () => {
           await fs.writeFile(options.file, "archive-bytes", "utf8");
         },
       );
-      const result = await backupCreateCommand(runtime, {
+      const result = await createBackupArchive({
         output: backupDir,
         includeWorkspace: true,
         nowMs,

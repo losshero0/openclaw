@@ -2,10 +2,10 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createBackupArchive } from "../infra/backup-create.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../test-utils/temp-home.js";
 import * as backupShared from "./backup-shared.js";
 import { resolveBackupPlanFromPaths } from "./backup-shared.js";
-import { backupCreateCommand } from "./backup.js";
 
 const tarCreateMock = vi.hoisted(() => vi.fn());
 const backupVerifyCommandMock = vi.hoisted(() => vi.fn());
@@ -18,7 +18,7 @@ vi.mock("./backup-verify.js", () => ({
   backupVerifyCommand: backupVerifyCommandMock,
 }));
 
-describe("backupCreateCommand atomic archive write", () => {
+describe("createBackupArchive atomic archive write", () => {
   let tempHome: TempHomeEnv;
 
   async function resetTempHome() {
@@ -54,11 +54,6 @@ describe("backupCreateCommand atomic archive write", () => {
     await fs.writeFile(path.join(stateDir, "openclaw.json"), JSON.stringify({}), "utf8");
     await fs.writeFile(path.join(stateDir, "state.txt"), "state\n", "utf8");
 
-    const runtime = {
-      log: vi.fn(),
-      error: vi.fn(),
-      exit: vi.fn(),
-    };
     const outputPath = path.join(archiveDir, params.outputName ?? "backup.tar.gz");
 
     vi.spyOn(backupShared, "resolveBackupPlanFromDisk").mockResolvedValue(
@@ -76,19 +71,18 @@ describe("backupCreateCommand atomic archive write", () => {
     return {
       archiveDir,
       outputPath,
-      runtime,
     };
   }
 
   it("does not leave a partial final archive behind when tar creation fails", async () => {
-    const { archiveDir, outputPath, runtime } = await prepareAtomicBackupScenario({
+    const { archiveDir, outputPath } = await prepareAtomicBackupScenario({
       archivePrefix: "openclaw-backup-failure-",
     });
     try {
       tarCreateMock.mockRejectedValueOnce(new Error("disk full"));
 
       await expect(
-        backupCreateCommand(runtime, {
+        createBackupArchive({
           output: outputPath,
         }),
       ).rejects.toThrow(/disk full/i);
@@ -102,7 +96,7 @@ describe("backupCreateCommand atomic archive write", () => {
   });
 
   it("does not overwrite an archive created after readiness checks complete", async () => {
-    const { archiveDir, outputPath, runtime } = await prepareAtomicBackupScenario({
+    const { archiveDir, outputPath } = await prepareAtomicBackupScenario({
       archivePrefix: "openclaw-backup-race-",
     });
     const realLink = fs.link.bind(fs);
@@ -117,7 +111,7 @@ describe("backupCreateCommand atomic archive write", () => {
       });
 
       await expect(
-        backupCreateCommand(runtime, {
+        createBackupArchive({
           output: outputPath,
         }),
       ).rejects.toThrow(/refusing to overwrite existing backup archive/i);
@@ -130,7 +124,7 @@ describe("backupCreateCommand atomic archive write", () => {
   });
 
   it("falls back to exclusive copy when hard-link publication is unsupported", async () => {
-    const { archiveDir, outputPath, runtime } = await prepareAtomicBackupScenario({
+    const { archiveDir, outputPath } = await prepareAtomicBackupScenario({
       archivePrefix: "openclaw-backup-copy-fallback-",
     });
     const linkSpy = vi.spyOn(fs, "link");
@@ -142,7 +136,7 @@ describe("backupCreateCommand atomic archive write", () => {
         Object.assign(new Error("hard links not supported"), { code: "EOPNOTSUPP" }),
       );
 
-      const result = await backupCreateCommand(runtime, {
+      const result = await createBackupArchive({
         output: outputPath,
       });
 
