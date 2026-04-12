@@ -1,12 +1,19 @@
 import type { ExecAsk, ExecSecurity, ExecTarget } from "../../infra/exec-approvals.js";
 import { extractModelDirective } from "../model.js";
-import type { ElevatedLevel, ReasoningLevel, ThinkLevel, VerboseLevel } from "./directives.js";
+import type {
+  ElevatedLevel,
+  ReasoningLevel,
+  ThinkLevel,
+  TraceLevel,
+  VerboseLevel,
+} from "./directives.js";
 import {
   extractElevatedDirective,
   extractExecDirective,
   extractFastDirective,
   extractReasoningDirective,
   extractStatusDirective,
+  extractTraceDirective,
   extractThinkDirective,
   extractVerboseDirective,
 } from "./directives.js";
@@ -22,6 +29,11 @@ export type InlineDirectives = {
   verboseLevel?: VerboseLevel;
   rawVerboseLevel?: string;
   hasTraceDirective: boolean;
+<<<<<<< HEAD
+  traceLevel?: TraceLevel;
+  rawTraceLevel?: string;
+=======
+>>>>>>> a9e87f7edee68c73605b7bea9e3003c71738e0e1
   hasFastDirective: boolean;
   fastMode?: boolean;
   rawFastMode?: string;
@@ -83,11 +95,17 @@ export function parseInlineDirectives(
     hasDirective: hasVerboseDirective,
   } = extractVerboseDirective(thinkCleaned);
   const {
+    cleaned: traceCleaned,
+    traceLevel,
+    rawLevel: rawTraceLevel,
+    hasDirective: hasTraceDirective,
+  } = extractTraceDirective(verboseCleaned);
+  const {
     cleaned: fastCleaned,
     fastMode,
     rawLevel: rawFastMode,
     hasDirective: hasFastDirective,
-  } = extractFastDirective(verboseCleaned);
+  } = extractFastDirective(traceCleaned);
   const {
     cleaned: reasoningCleaned,
     reasoningLevel,
@@ -159,7 +177,13 @@ export function parseInlineDirectives(
     hasVerboseDirective,
     verboseLevel,
     rawVerboseLevel,
+<<<<<<< HEAD
+    hasTraceDirective,
+    traceLevel,
+    rawTraceLevel,
+=======
     hasTraceDirective: false,
+>>>>>>> a9e87f7edee68c73605b7bea9e3003c71738e0e1
     hasFastDirective,
     fastMode,
     rawFastMode,
