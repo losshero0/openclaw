@@ -5,6 +5,8 @@ import {
 } from "openclaw/plugin-sdk/reply-payload";
 import { resolveRunModelFallbacksOverride } from "../../agents/agent-scope.js";
 import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-budget.js";
+import { runCliAgent } from "../../agents/cli-runner.js";
+import { getCliSessionBinding } from "../../agents/cli-session.js";
 import { resolveContextTokensForModel } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
 import { runWithModelFallback } from "../../agents/model-fallback.js";
@@ -203,6 +205,42 @@ export function createFollowupRunner(params: {
             const authProfile = resolveRunAuthProfile(run, provider);
             let attemptCompactionCount = 0;
             try {
+              if (isCliProvider(provider, queued.run.config)) {
+                const cliSessionBinding = getCliSessionBinding(activeSessionEntry, provider);
+                const cliResult = await runCliAgent({
+                  sessionId: queued.run.sessionId,
+                  sessionKey: queued.run.sessionKey,
+                  agentId: queued.run.agentId,
+                  sessionFile: queued.run.sessionFile,
+                  workspaceDir: queued.run.workspaceDir,
+                  config: queued.run.config,
+                  prompt: queued.prompt,
+                  provider,
+                  model,
+                  thinkLevel: queued.run.thinkLevel,
+                  timeoutMs: queued.run.timeoutMs,
+                  runId,
+                  abortSignal: replyOperation.abortSignal,
+                  replyOperation,
+                  extraSystemPrompt: queued.run.extraSystemPrompt,
+                  ownerNumbers: queued.run.ownerNumbers,
+                  cliSessionId: cliSessionBinding?.sessionId,
+                  cliSessionBinding,
+                  authProfileId: authProfile.authProfileId,
+                  skillsSnapshot: queued.run.skillsSnapshot,
+                  bootstrapPromptWarningSignaturesSeen,
+                  bootstrapPromptWarningSignature:
+                    bootstrapPromptWarningSignaturesSeen[
+                      bootstrapPromptWarningSignaturesSeen.length - 1
+                    ],
+                  messageProvider: queued.run.messageProvider,
+                  agentAccountId: queued.run.agentAccountId,
+                });
+                bootstrapPromptWarningSignaturesSeen = resolveBootstrapWarningSignaturesSeen(
+                  cliResult.meta?.systemPromptReport,
+                );
+                return cliResult;
+              }
               const result = await runEmbeddedPiAgent({
                 allowGatewaySubagentBinding: true,
                 replyOperation,
