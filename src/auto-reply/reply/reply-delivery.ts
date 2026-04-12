@@ -123,18 +123,14 @@ export function createBlockReplyDeliveryHandler(params: {
     // Use pipeline if available (block streaming enabled), otherwise send directly.
     if (params.blockStreamingEnabled && params.blockReplyPipeline) {
       params.blockReplyPipeline.enqueue(blockPayload);
-    } else if (params.blockStreamingEnabled) {
-      // Send directly when flushing before tool execution (no pipeline but streaming enabled).
-      // Track sent key to avoid duplicate in final payloads.
-      params.directlySentBlockKeys.add(createBlockReplyContentKey(blockPayload));
+    } else {
+      // Send directly: either flushing before tool execution (streaming enabled,
+      // no pipeline) or delivering progressively (streaming disabled).
+      // Track sent keys so the final-reply dedup filters out already-delivered content.
+      // Only record the key after a successful send so that a transient failure
+      // falls back to the final-reply path instead of silently dropping text.
       await params.onBlockReply(blockPayload);
-    } else if (blockHasMedia) {
-      // When block streaming is disabled, text-only block replies are accumulated into the
-      // final response. Media cannot be reconstructed later, so send it immediately and let
-      // the assistant's final text arrive through the normal final-reply path.
       params.directlySentBlockKeys.add(createBlockReplyContentKey(blockPayload));
-      await params.onBlockReply({ ...blockPayload, text: undefined });
     }
-    // When streaming is disabled entirely, text-only blocks are accumulated in final text.
   };
 }
