@@ -15,13 +15,15 @@ export function listMemoryEmbeddingProviders(
   cfg?: OpenClawConfig,
 ): MemoryEmbeddingProviderAdapter[] {
   const registered = listRegisteredMemoryEmbeddingProviderAdapters();
-  if (registered.length > 0) {
-    return registered;
-  }
-  return resolvePluginCapabilityProviders({
+  // Always consult the capability registry so that capability-only providers
+  // (e.g. ollama) remain discoverable even when other providers are directly
+  // registered.  Registered adapters take precedence for duplicate ids.
+  const capability = resolvePluginCapabilityProviders({
     key: "memoryEmbeddingProviders",
     cfg,
   });
+  const registeredIds = new Set(registered.map((a) => a.id));
+  return [...registered, ...capability.filter((a) => !registeredIds.has(a.id))];
 }
 
 export function getMemoryEmbeddingProvider(
@@ -32,8 +34,12 @@ export function getMemoryEmbeddingProvider(
   if (registered) {
     return registered.adapter;
   }
-  if (listRegisteredMemoryEmbeddingProviders().length > 0) {
-    return undefined;
-  }
-  return listMemoryEmbeddingProviders(cfg).find((adapter) => adapter.id === id);
+  // Fall back to plugin capability resolution.  Even when other providers are
+  // already registered the requested `id` may belong to a plugin that was not
+  // loaded into the main registry (e.g. the ollama plugin when it is not
+  // included in `plugins.allow`).  Skipping this fallback caused the
+  // "Unknown memory embedding provider: ollama" error reported in #63429.
+  return resolvePluginCapabilityProviders({ key: "memoryEmbeddingProviders", cfg }).find(
+    (adapter) => adapter.id === id,
+  );
 }
