@@ -7,6 +7,11 @@ import {
   formatGatewayPidList,
   signalVerifiedGatewayPidSync,
 } from "../../infra/gateway-processes.js";
+import {
+  formatDoctorNonInteractiveHint,
+  type RestartSentinelPayload,
+  writeRestartSentinel,
+} from "../../infra/restart-sentinel.js";
 import { defaultRuntime } from "../../runtime.js";
 import { normalizeOptionalString } from "../../shared/string-coerce.js";
 import { theme } from "../../terminal/theme.js";
@@ -183,7 +188,8 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
   const restartWaitMs = POST_RESTART_HEALTH_ATTEMPTS * POST_RESTART_HEALTH_DELAY_MS;
   const restartWaitSeconds = Math.round(restartWaitMs / 1000);
 
-  return await runServiceRestart({
+  // Write restart sentinel only after confirming restart will proceed
+  const result = await runServiceRestart({
     serviceNoun: "Gateway",
     service,
     renderStartHints: renderGatewayServiceStartHints,
@@ -294,4 +300,25 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
       throw new Error("unreachable after gateway restart failure");
     },
   });
+
+  // Write restart sentinel only after confirming restart actually occurred
+  if (result) {
+    const sentinelPayload: RestartSentinelPayload = {
+      kind: "restart",
+      status: "ok",
+      ts: Date.now(),
+      message: "Gateway restarted via CLI",
+      doctorHint: formatDoctorNonInteractiveHint(),
+      stats: {
+        mode: "cli.restart",
+      },
+    };
+    try {
+      await writeRestartSentinel(sentinelPayload);
+    } catch {
+      // Sentinel is best-effort; continue even if this fails
+    }
+  }
+
+  return result;
 }
