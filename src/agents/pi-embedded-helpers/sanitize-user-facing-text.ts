@@ -3,8 +3,12 @@ import {
   formatRawAssistantErrorForUi,
   isCloudflareOrHtmlErrorPage,
   parseApiErrorInfo,
+  parseApiErrorPayload,
 } from "../../shared/assistant-error-format.js";
-import { normalizeLowercaseStringOrEmpty } from "../../shared/string-coerce.js";
+import {
+  normalizeLowercaseStringOrEmpty,
+  normalizeOptionalLowercaseString,
+} from "../../shared/string-coerce.js";
 import { formatExecDeniedUserMessage } from "../exec-approval-result.js";
 import { stripInternalRuntimeContext } from "../internal-runtime-context.js";
 import { stableStringify } from "../stable-stringify.js";
@@ -194,86 +198,251 @@ function hasRateLimitTpmHint(raw: string): boolean {
 }
 
 function looksLikeGenericContextOverflowError(raw: string): boolean {
+  if (!raw) {
+    return false;
+  }
   const lower = normalizeLowercaseStringOrEmpty(raw);
-  return CONTEXT_OVERFLOW_ERROR_HEAD_RE.test(lower);
+  const hasRequestSizeExceeds = lower.includes("request size exceeds");
+  const hasContextWindow =
+    lower.includes("context window") ||
+    lower.includes("context length") ||
+    lower.includes("maximum context length");
+  return (
+    lower.includes("request_too_large") ||
+    (lower.includes("invalid_argument") && lower.includes("maximum number of tokens")) ||
+    lower.includes("request exceeds the maximum size") ||
+    lower.includes("context length exceeded") ||
+    lower.includes("maximum context length") ||
+    lower.includes("prompt is too long") ||
+    lower.includes("prompt too long") ||
+    lower.includes("exceeds model context window") ||
+    lower.includes("model token limit") ||
+    (lower.includes("input exceeds") && lower.includes("maximum number of tokens")) ||
+    (hasRequestSizeExceeds && hasContextWindow) ||
+    lower.includes("context overflow:") ||
+    lower.includes("exceed context limit") ||
+    lower.includes("exceeds the model's maximum context") ||
+    (lower.includes("max_tokens") && lower.includes("exceed") && lower.includes("context")) ||
+    (lower.includes("input length") && lower.includes("exceed") && lower.includes("context")) ||
+    (lower.includes("413") && lower.includes("too large")) ||
+    lower.includes("context_window_exceeded") ||
+    raw.includes("上下文过长") ||
+    raw.includes("上下文超出") ||
+    raw.includes("上下文长度超") ||
+    raw.includes("超出最大上下文") ||
+    raw.includes("请压缩上下文")
+  );
 }
 
-function stripFinalTags(text: string): string {
-  return text.replace(FINAL_TAG_RE, "").trim();
+function shouldRewriteContextOverflowText(raw: string): boolean {
+  if (hasRateLimitTpmHint(raw) || isReasoningConstraintErrorMessage(raw)) {
+    return false;
+  }
+  if (!looksLikeGenericContextOverflowError(raw)) {
+    return false;
+  }
+  return (
+    isRawApiErrorPayload(raw) ||
+    isLikelyHttpErrorText(raw) ||
+    ERROR_PREFIX_RE.test(raw) ||
+    CONTEXT_OVERFLOW_ERROR_HEAD_RE.test(raw)
+  );
 }
 
-function extractMessageFromJsonPayload(raw: string): string | undefined {
-  return parseApiErrorInfo(raw)?.message;
+export function getApiErrorPayloadFingerprint(raw?: string): string | null {
+  if (!raw) {
+    return null;
+  }
+  const payload = parseApiErrorPayload(raw);
+  if (!payload) {
+    return null;
+  }
+  return stableStringify(payload);
 }
 
-function normalizeProviderErrorPayload(raw: string): string {
-  const withoutKnownPrefix = raw.replace(NON_ERROR_PROVIDER_PAYLOAD_PREFIX_RE, "").trim();
-  if (!withoutKnownPrefix) {
-    return raw.trim();
-  }
-  if (withoutKnownPrefix.length > NON_ERROR_PROVIDER_PAYLOAD_MAX_LENGTH) {
-    return raw.trim();
-  }
-  const parsedMessage = extractMessageFromJsonPayload(withoutKnownPrefix);
-  return parsedMessage?.trim() || withoutKnownPrefix;
+export function isRawApiErrorPayload(raw?: string): boolean {
+  return getApiErrorPayloadFingerprint(raw) !== null;
 }
 
-export function sanitizeUserFacingText(text: string, opts?: { errorContext?: boolean }): string {
-  const cleaned = stripFinalTags(stripInternalRuntimeContext(text)).trim();
-  if (!cleaned) {
-    return cleaned;
+function isLikelyProviderErrorType(type?: string): boolean {
+  const normalized = normalizeOptionalLowercaseString(type);
+  if (!normalized) {
+    return false;
   }
-  if (opts?.errorContext !== true) {
-    return cleaned;
+  return normalized.endsWith("_error");
+}
+
+function shouldRewriteRawPayloadWithoutErrorContext(raw: string): boolean {
+  if (raw.length > NON_ERROR_PROVIDER_PAYLOAD_MAX_LENGTH) {
+    return false;
+  }
+  if (!NON_ERROR_PROVIDER_PAYLOAD_PREFIX_RE.test(raw)) {
+    return false;
+  }
+  const info = parseApiErrorInfo(raw);
+  if (!info) {
+    return false;
+  }
+  if (isLikelyProviderErrorType(info.type)) {
+    return true;
+  }
+  if (info.httpCode) {
+    const parsedCode = Number(info.httpCode);
+    if (Number.isFinite(parsedCode) && parsedCode >= 400) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function coerceText(value: unknown): string {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (value == null) {
+    return "";
+  }
+  if (
+    typeof value === "number" ||
+    typeof value === "boolean" ||
+    typeof value === "bigint" ||
+    typeof value === "symbol"
+  ) {
+    return String(value);
+  }
+  if (typeof value === "object") {
+    try {
+      return JSON.stringify(value) ?? "";
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
+function stripFinalTagsFromText(text: unknown): string {
+  const normalized = coerceText(text);
+  if (!normalized) {
+    return normalized;
+  }
+  return normalized.replace(FINAL_TAG_RE, "");
+}
+
+function collapseConsecutiveDuplicateBlocks(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) {
+    return text;
+  }
+  const blocks = trimmed.split(/\n{2,}/);
+  if (blocks.length < 2) {
+    return text;
   }
 
-  const execDenied = formatExecDeniedUserMessage(cleaned);
-  if (execDenied) {
-    return execDenied;
+  const normalizeBlock = (value: string) => value.trim().replace(/\s+/g, " ");
+  const result: string[] = [];
+  let lastNormalized: string | null = null;
+
+  for (const block of blocks) {
+    const normalized = normalizeBlock(block);
+    if (lastNormalized && normalized === lastNormalized) {
+      continue;
+    }
+    result.push(block.trim());
+    lastNormalized = normalized;
   }
 
-  const providerError = normalizeProviderErrorPayload(cleaned);
-  const billingMessage = isBillingErrorMessage(providerError)
-    ? formatBillingErrorMessage()
-    : undefined;
-  if (billingMessage) {
-    return billingMessage;
+  if (result.length === blocks.length) {
+    return text;
+  }
+  return result.join("\n\n");
+}
+
+export function isLikelyHttpErrorText(raw: string): boolean {
+  if (isCloudflareOrHtmlErrorPage(raw)) {
+    return true;
+  }
+  const status = extractLeadingHttpStatus(raw);
+  if (!status) {
+    return false;
+  }
+  if (status.code < 400) {
+    return false;
+  }
+  const message = normalizeLowercaseStringOrEmpty(status.rest);
+  return HTTP_ERROR_HINTS.some((hint) => message.includes(hint));
+}
+
+export function sanitizeUserFacingText(text: unknown, opts?: { errorContext?: boolean }): string {
+  const raw = coerceText(text);
+  if (!raw) {
+    return raw;
+  }
+  const errorContext = opts?.errorContext ?? false;
+  const stripped = stripInternalRuntimeContext(stripFinalTagsFromText(raw));
+  const trimmed = stripped.trim();
+  if (!trimmed) {
+    return "";
   }
 
-  const rateOrOverloaded = formatRateLimitOrOverloadedErrorCopy(providerError);
-  if (rateOrOverloaded) {
-    return rateOrOverloaded;
+  if (!errorContext && shouldRewriteRawPayloadWithoutErrorContext(trimmed)) {
+    return formatRawAssistantErrorForUi(trimmed);
   }
 
-  if (isTimeoutErrorMessage(providerError)) {
-    return "The AI service timed out while generating a reply. Please try again.";
+  if (errorContext) {
+    const execDeniedMessage = formatExecDeniedUserMessage(trimmed);
+    if (execDeniedMessage) {
+      return execDeniedMessage;
+    }
+
+    const diskSpaceCopy = formatDiskSpaceErrorCopy(trimmed);
+    if (diskSpaceCopy) {
+      return diskSpaceCopy;
+    }
+
+    if (/incorrect role information|roles must alternate/i.test(trimmed)) {
+      return (
+        "Message ordering conflict - please try again. " +
+        "If this persists, use /new to start a fresh session."
+      );
+    }
+
+    // Keep this sanitizer on generic overflow heuristics only so callers can
+    // avoid importing the heavier provider-runtime-aware error classifier.
+    if (shouldRewriteContextOverflowText(trimmed)) {
+      return (
+        "Context overflow: prompt too large for the model. " +
+        "Try /reset (or /new) to start a fresh session, or use a larger-context model."
+      );
+    }
+
+    if (isBillingErrorMessage(trimmed)) {
+      return BILLING_ERROR_USER_MESSAGE;
+    }
+
+    if (isInvalidStreamingEventOrderError(trimmed)) {
+      return "LLM request failed: provider returned an invalid streaming response. Please try again.";
+    }
+
+    if (isRawApiErrorPayload(trimmed) || isLikelyHttpErrorText(trimmed)) {
+      return formatRawAssistantErrorForUi(trimmed);
+    }
+
+    if (ERROR_PREFIX_RE.test(trimmed)) {
+      const prefixedCopy = formatRateLimitOrOverloadedErrorCopy(trimmed);
+      if (prefixedCopy) {
+        return prefixedCopy;
+      }
+      const transportCopy = formatTransportErrorCopy(trimmed);
+      if (transportCopy) {
+        return transportCopy;
+      }
+      if (isTimeoutErrorMessage(trimmed)) {
+        return "LLM request timed out.";
+      }
+      return formatRawAssistantErrorForUi(trimmed);
+    }
   }
 
-  const transportMessage = formatTransportErrorCopy(providerError);
-  if (transportMessage) {
-    return transportMessage;
-  }
-
-  const diskMessage = formatDiskSpaceErrorCopy(providerError);
-  if (diskMessage) {
-    return diskMessage;
-  }
-
-  if (isReasoningConstraintErrorMessage(providerError)) {
-    return "This model requires reasoning to stay enabled for this request.";
-  }
-
-  if (isInvalidStreamingEventOrderError(providerError)) {
-    return "The provider returned an invalid streaming sequence. Please retry.";
-  }
-
-  if (looksLikeGenericContextOverflowError(providerError) && !hasRateLimitTpmHint(providerError)) {
-    return "The request exceeded the model context window. Please shorten the prompt or start a fresh session.";
-  }
-
-  if (HTTP_ERROR_HINTS.some((hint) => providerError.toLowerCase().includes(hint))) {
-    return formatRawAssistantErrorForUi(providerError);
-  }
-
-  return stableStringify(providerError) || providerError;
+  const withoutLeadingEmptyLines = stripped.replace(/^(?:[ \t]*\r?\n)+/, "");
+  return collapseConsecutiveDuplicateBlocks(withoutLeadingEmptyLines);
 }
