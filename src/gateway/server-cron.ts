@@ -286,6 +286,7 @@ export function buildGatewayCronService(params: {
         requestedSessionKey: opts?.sessionKey,
       });
       enqueueSystemEvent(text, { sessionKey, contextKey: opts?.contextKey });
+      return sessionKey;
     },
     requestHeartbeatNow: (opts) => {
       const { agentId, sessionKey } = resolveCronWakeTarget(opts);
@@ -323,6 +324,7 @@ export function buildGatewayCronService(params: {
         sessionKey,
         heartbeat: heartbeatOverride,
         deps: { ...params.deps, runtime: defaultRuntime },
+        abortSignal: opts?.abortSignal,
       });
     },
     runIsolatedAgentJob: async ({ job, message, abortSignal }) => {

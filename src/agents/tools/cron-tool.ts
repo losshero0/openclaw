@@ -52,6 +52,7 @@ const CRON_RECOVERABLE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   "agentId",
   "sessionKey",
   "failureAlert",
+  "preHook",
   ...CRON_FLAT_PAYLOAD_KEYS,
 ]);
 
@@ -174,9 +175,41 @@ const CronJobObjectSchema = Type.Optional(
       deleteAfterRun: Type.Optional(Type.Boolean({ description: "Delete after first execution" })),
       sessionKey: nullableStringSchema("Explicit session key, or null to clear it"),
       failureAlert: CronFailureAlertSchema,
+      preHook: Type.Optional(
+        Type.Object(
+          {
+            command: Type.String({
+              description:
+                "Shell command to run before execution. Exit 0 = proceed, 10 = skip, other = error.",
+            }),
+            timeoutSeconds: Type.Optional(
+              Type.Number({ description: "Timeout in seconds (default 30, max 300)" }),
+            ),
+          },
+          { additionalProperties: true },
+        ),
+      ),
     },
     { additionalProperties: true },
   ),
+);
+
+const CronPatchPreHookSchema = Type.Optional(
+  Type.Unsafe<{ command: string; timeoutSeconds?: number } | false>({
+    type: "object",
+    properties: {
+      command: Type.String({
+        description:
+          "Shell command to run before execution. Exit 0 = proceed, 10 = skip, other = error.",
+      }),
+      timeoutSeconds: Type.Optional(
+        Type.Number({ description: "Timeout in seconds (default 30, max 300)" }),
+      ),
+    },
+    additionalProperties: true,
+    description:
+      "Pre-hook config object, or the boolean value false to clear the pre-hook from this job",
+  }),
 );
 
 const CronPatchObjectSchema = Type.Optional(
@@ -198,6 +231,7 @@ const CronPatchObjectSchema = Type.Optional(
       agentId: nullableStringSchema("Agent id, or null to clear it"),
       sessionKey: nullableStringSchema("Explicit session key, or null to clear it"),
       failureAlert: CronFailureAlertSchema,
+      preHook: CronPatchPreHookSchema,
     },
     { additionalProperties: true },
   ),
