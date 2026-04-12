@@ -1202,7 +1202,7 @@ function normalizeSearchDebug(value: unknown): ActiveMemorySearchDebug | undefin
   if (!debugRecord) {
     return undefined;
   }
-  const debug = debugRecord as Record<string, unknown>;
+  const debug = debugRecord;
   const normalized: ActiveMemorySearchDebug = {
     backend: normalizeOptionalString(debug.backend),
     configuredMode: normalizeOptionalString(debug.configuredMode),
