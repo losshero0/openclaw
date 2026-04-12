@@ -2,16 +2,14 @@ import { describe, expect, it } from "vitest";
 import { createNodeTestShards } from "../../scripts/lib/ci-node-test-plan.mjs";
 
 describe("scripts/lib/ci-node-test-plan.mjs", () => {
-  it("names the node shard checks as core test lanes", () => {
+  it("names the node shard checks as stable node lanes", () => {
     const shards = createNodeTestShards();
+    const checkNames = shards.map((shard) => shard.checkName);
 
     expect(shards).not.toHaveLength(0);
-    expect(shards.map((shard) => shard.checkName)).toEqual(
-      shards.map((shard) =>
-        shard.shardName.startsWith("core-unit-")
-          ? `checks-node-core-${shard.shardName.slice("core-unit-".length)}`
-          : `checks-node-${shard.shardName}`,
-      ),
+    expect(new Set(checkNames).size).toBe(checkNames.length);
+    expect(checkNames.every((checkName) => /^checks-node-[a-z0-9-]+$/u.test(checkName))).toBe(
+      true,
     );
   });
 

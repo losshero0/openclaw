@@ -713,6 +713,12 @@
     }
   },
   "configContracts": {
+    "dangerousFlags": [
+      {
+        "path": "skipSignatureVerification",
+        "equals": true
+      }
+    ],
     "compatibilityMigrationPaths": ["plugins.entries.voice-call.config"]
   }
 }

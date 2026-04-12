@@ -36,7 +36,7 @@ export function collectEnabledInsecureOrDangerousFlags(cfg: OpenClawConfig): str
   }
 
   const pluginEntries = cfg.plugins?.entries;
-  if (!isRecord(pluginEntries)) {
+  if (cfg.plugins?.enabled === false || !isRecord(pluginEntries)) {
     return enabledFlags;
   }
 
@@ -54,7 +54,7 @@ export function collectEnabledInsecureOrDangerousFlags(cfg: OpenClawConfig): str
       continue;
     }
     const pluginEntry = pluginEntries[pluginId];
-    if (!isRecord(pluginEntry) || !isRecord(pluginEntry.config)) {
+    if (!isRecord(pluginEntry) || pluginEntry.enabled === false || !isRecord(pluginEntry.config)) {
       continue;
     }
     for (const flag of dangerousFlags) {

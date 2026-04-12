@@ -76,6 +76,24 @@ describe("security audit gateway exposure findings", () => {
         } satisfies OpenClawConfig,
         expectedDangerousDetails: ["plugins.entries.acpx.config.permissionMode=approve-all"],
       },
+      {
+        name: "voice-call skipSignatureVerification is treated as a dangerous break-glass flag",
+        cfg: {
+          plugins: {
+            entries: {
+              "voice-call": {
+                enabled: true,
+                config: {
+                  skipSignatureVerification: true,
+                },
+              },
+            },
+          },
+        } satisfies OpenClawConfig,
+        expectedDangerousDetails: [
+          "plugins.entries.voice-call.config.skipSignatureVerification=true",
+        ],
+      },
     ] as const;
 
     for (const testCase of cases) {
@@ -94,6 +112,52 @@ describe("security audit gateway exposure findings", () => {
         expect(finding?.detail, `${testCase.name}:${snippet}`).toContain(snippet);
       }
     }
+  });
+
+  it.each([
+    {
+      name: "does not flag voice-call skipSignatureVerification when false",
+      cfg: {
+        plugins: {
+          entries: {
+            "voice-call": {
+              config: { skipSignatureVerification: false },
+            },
+          },
+        },
+      } satisfies OpenClawConfig,
+    },
+    {
+      name: "does not flag voice-call skipSignatureVerification when the plugin is disabled",
+      cfg: {
+        plugins: {
+          entries: {
+            "voice-call": {
+              enabled: false,
+              config: { skipSignatureVerification: true },
+            },
+          },
+        },
+      } satisfies OpenClawConfig,
+    },
+    {
+      name: "does not flag voice-call skipSignatureVerification when plugins are globally disabled",
+      cfg: {
+        plugins: {
+          enabled: false,
+          entries: {
+            "voice-call": {
+              config: { skipSignatureVerification: true },
+            },
+          },
+        },
+      } satisfies OpenClawConfig,
+    },
+  ])("$name", ({ cfg }) => {
+    const findings = collectGatewayConfigFindings(cfg, cfg, {});
+    expect(
+      findings.some((finding) => finding.checkId === "config.insecure_or_dangerous_flags"),
+    ).toBe(false);
   });
 
   it.each([
