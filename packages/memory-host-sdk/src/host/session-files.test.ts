@@ -120,4 +120,45 @@ describe("buildSessionEntry", () => {
     expect(entry).not.toBeNull();
     expect(entry!.lineMap).toEqual([3, 5]);
   });
+
+  it("wraps pathological long messages into multiple exported lines and repeats lineMap", async () => {
+    const longWordyLine = Array.from({ length: 260 }, (_, idx) => `segment-${idx}`).join(" ");
+    const jsonlLines = [
+      JSON.stringify({
+        type: "message",
+        message: { role: "user", content: longWordyLine },
+      }),
+    ];
+    const filePath = path.join(tmpDir, "wrapped-session.jsonl");
+    await fs.writeFile(filePath, jsonlLines.join("\n"));
+
+    const entry = await buildSessionEntry(filePath);
+    expect(entry).not.toBeNull();
+
+    const contentLines = entry!.content.split("\n");
+    expect(contentLines.length).toBeGreaterThan(1);
+    expect(contentLines.every((line) => line.startsWith("User: "))).toBe(true);
+    expect(contentLines.every((line) => line.length <= 810)).toBe(true);
+    expect(entry!.lineMap).toEqual(contentLines.map(() => 1));
+  });
+
+  it("hard-wraps pathological long tokens without spaces", async () => {
+    const giantToken = "x".repeat(1800);
+    const jsonlLines = [
+      JSON.stringify({
+        type: "message",
+        message: { role: "assistant", content: giantToken },
+      }),
+    ];
+    const filePath = path.join(tmpDir, "hard-wrapped-session.jsonl");
+    await fs.writeFile(filePath, jsonlLines.join("\n"));
+
+    const entry = await buildSessionEntry(filePath);
+    expect(entry).not.toBeNull();
+
+    const contentLines = entry!.content.split("\n");
+    expect(contentLines[0].length).toBeLessThanOrEqual(811);
+    expect(contentLines[1].length).toBeLessThanOrEqual(811);
+    expect(entry!.lineMap).toEqual([1, 1, 1]);
+  });
 });
