@@ -9,6 +9,7 @@ import { loadConfig } from "../config/config.js";
 import { type AgentEventPayload, getAgentRunContext } from "../infra/agent-events.js";
 import { detectErrorKind, type ErrorKind } from "../infra/errors.js";
 import { resolveHeartbeatVisibility } from "../infra/heartbeat-visibility.js";
+import { isAcpSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { stripInlineDirectiveTagsForDisplay } from "../utils/directive-tags.js";
 import {
   isSuppressedControlReplyLeadFragment,
@@ -268,6 +269,9 @@ const TOOL_EVENT_RECIPIENT_FINAL_GRACE_MS = 30 * 1000;
  */
 const AGENT_LIFECYCLE_ERROR_RETRY_GRACE_MS = 15_000;
 
+export const SPAWNED_BY_CACHE_CAP = 1024;
+export const SPAWNED_BY_MISS_REFETCH_MS = 500;
+
 export function createSessionEventSubscriberRegistry(): SessionEventSubscriberRegistry {
   const connIds = new Set<string>();
   const empty = new Set<string>();
@@ -502,6 +506,48 @@ export function createAgentEventHandler({
     pendingTerminalLifecycleErrors.delete(runId);
   };
 
+  // Positive-only cache: spawnedBy is immutable once set, so a cached string
+  // never goes stale. Fast path: only subagent/acp keys can carry lineage
+  // (mirrors supportsSpawnLineage in sessions-patch.ts). Bounded FIFO cap
+  // prevents monotonic growth. Misses are negative-cached for a short window
+  // so pre-patch streaming events do not re-walk the session store per delta;
+  // the window is short enough that async plugin patches land on the next
+  // lookup.
+  const spawnedByCache = new Map<string, string>();
+  const spawnedByMissAt = new Map<string, number>();
+  const resolveSpawnedBy = (sessionKey: string): string | null => {
+    const cached = spawnedByCache.get(sessionKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+    if (!isSubagentSessionKey(sessionKey) && !isAcpSessionKey(sessionKey)) {
+      return null;
+    }
+    const lastMiss = spawnedByMissAt.get(sessionKey);
+    if (lastMiss !== undefined && Date.now() - lastMiss < SPAWNED_BY_MISS_REFETCH_MS) {
+      return null;
+    }
+    try {
+      const row = loadGatewaySessionRow(sessionKey);
+      const val = row?.spawnedBy ?? null;
+      if (val !== null) {
+        spawnedByMissAt.delete(sessionKey);
+        if (spawnedByCache.size >= SPAWNED_BY_CACHE_CAP) {
+          const oldest = spawnedByCache.keys().next().value;
+          if (oldest !== undefined) {
+            spawnedByCache.delete(oldest);
+          }
+        }
+        spawnedByCache.set(sessionKey, val);
+      } else {
+        spawnedByMissAt.set(sessionKey, Date.now());
+      }
+      return val;
+    } catch {
+      return null;
+    }
+  };
+
   const buildSessionEventSnapshot = (sessionKey: string, evt?: AgentEventPayload) => {
     const row = loadGatewaySessionRow(sessionKey);
     const lifecyclePatch = evt
@@ -662,6 +708,11 @@ export function createAgentEventHandler({
           { dropIfSlow: true },
         );
       }
+      // Drop cached lineage before the key can be reused: sessions.delete +
+      // recreation (deterministic ACP binding keys) would otherwise serve the
+      // previous run's spawnedBy until FIFO eviction pushes it out.
+      spawnedByCache.delete(sessionKey);
+      spawnedByMissAt.delete(sessionKey);
     }
   };
 
@@ -728,9 +779,11 @@ export function createAgentEventHandler({
     }
     chatRunState.deltaSentAt.set(clientRunId, now);
     chatRunState.deltaLastBroadcastLen.set(clientRunId, mergedText.length);
+    const spawnedBy = resolveSpawnedBy(sessionKey);
     const payload = {
       runId: clientRunId,
       sessionKey,
+      ...(spawnedBy && { spawnedBy }),
       seq,
       state: "delta" as const,
       message: {
@@ -785,9 +838,11 @@ export function createAgentEventHandler({
     }
 
     const now = Date.now();
+    const spawnedBy = resolveSpawnedBy(sessionKey);
     const flushPayload = {
       runId: clientRunId,
       sessionKey,
+      ...(spawnedBy && { spawnedBy }),
       seq,
       state: "delta" as const,
       message: {
@@ -822,10 +877,12 @@ export function createAgentEventHandler({
     chatRunState.rawBuffers.delete(clientRunId);
     chatRunState.buffers.delete(clientRunId);
     chatRunState.deltaSentAt.delete(clientRunId);
+    const spawnedBy = resolveSpawnedBy(sessionKey);
     if (jobState === "done") {
       const payload = {
         runId: clientRunId,
         sessionKey,
+        ...(spawnedBy && { spawnedBy }),
         seq,
         state: "final" as const,
         ...(stopReason && { stopReason }),
@@ -845,6 +902,7 @@ export function createAgentEventHandler({
     const payload = {
       runId: clientRunId,
       sessionKey,
+      ...(spawnedBy && { spawnedBy }),
       seq,
       state: "error" as const,
       errorMessage: error ? formatForLog(error) : undefined,
@@ -895,7 +953,10 @@ export function createAgentEventHandler({
     const isAborted =
       chatRunState.abortedRuns.has(clientRunId) || chatRunState.abortedRuns.has(evt.runId);
     // Include sessionKey so Control UI can filter tool streams per session.
-    const agentPayload = sessionKey ? { ...eventForClients, sessionKey } : eventForClients;
+    const spawnedBy = sessionKey ? resolveSpawnedBy(sessionKey) : null;
+    const agentPayload = sessionKey
+      ? { ...eventForClients, sessionKey, ...(spawnedBy && { spawnedBy }) }
+      : eventForClients;
     const last = agentRunSeq.get(evt.runId) ?? 0;
     const isToolEvent = evt.stream === "tool";
     const isItemEvent = evt.stream === "item";
@@ -918,6 +979,7 @@ export function createAgentEventHandler({
         stream: "error",
         ts: Date.now(),
         sessionKey,
+        ...(spawnedBy && { spawnedBy }),
         data: {
           reason: "seq gap",
           expected: last + 1,

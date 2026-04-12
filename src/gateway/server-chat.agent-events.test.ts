@@ -31,6 +31,7 @@ import {
   createChatRunState,
   createSessionEventSubscriberRegistry,
   createToolEventRecipientRegistry,
+  SPAWNED_BY_CACHE_CAP,
 } from "./server-chat.js";
 import { loadGatewaySessionRow } from "./server-chat.load-gateway-session-row.runtime.js";
 
@@ -1466,5 +1467,547 @@ describe("agent event handler", () => {
     expect(payload.message?.content?.[0]?.text).toBe(
       "Disk usage crossed 95 percent on /data and needs cleanup now.",
     );
+  });
+
+  describe("spawnedBy enrichment in chat and agent broadcasts", () => {
+    it("includes spawnedBy in chat delta broadcasts for subagent sessions", () => {
+      vi.mocked(loadGatewaySessionRow).mockReturnValue({
+        key: "agent:coder:subagent:abc",
+        kind: "direct",
+        updatedAt: null,
+        spawnedBy: "agent:conductor:task:parent-1",
+      });
+
+      const { broadcast, nodeSendToSession, handler, chatRunState } = createHarness({
+        resolveSessionKeyForRun: () => "agent:coder:subagent:abc",
+      });
+
+      chatRunState.registry.add("run-sub-1", {
+        sessionKey: "agent:coder:subagent:abc",
+        clientRunId: "client-sub-1",
+      });
+
+      handler({
+        runId: "run-sub-1",
+        seq: 1,
+        stream: "assistant",
+        ts: Date.now(),
+        data: { text: "hello from subagent" },
+      });
+
+      const chatCalls = chatBroadcastCalls(broadcast);
+      expect(chatCalls.length).toBeGreaterThanOrEqual(1);
+      const [, payload] = chatCalls[0];
+      expect(payload).toMatchObject({
+        sessionKey: "agent:coder:subagent:abc",
+        spawnedBy: "agent:conductor:task:parent-1",
+        state: "delta",
+      });
+
+      const nodeCalls = sessionChatCalls(nodeSendToSession);
+      expect(nodeCalls.length).toBeGreaterThanOrEqual(1);
+      expect(nodeCalls[0][2]).toMatchObject({
+        spawnedBy: "agent:conductor:task:parent-1",
+      });
+    });
+
+    it("includes spawnedBy in chat final broadcasts for subagent sessions", () => {
+      vi.mocked(loadGatewaySessionRow).mockReturnValue({
+        key: "agent:coder:subagent:abc",
+        kind: "direct",
+        updatedAt: null,
+        spawnedBy: "agent:conductor:task:parent-1",
+      });
+
+      const { broadcast, handler, chatRunState } = createHarness({
+        resolveSessionKeyForRun: () => "agent:coder:subagent:abc",
+      });
+
+      chatRunState.registry.add("run-sub-final", {
+        sessionKey: "agent:coder:subagent:abc",
+        clientRunId: "client-sub-final",
+      });
+
+      handler({
+        runId: "run-sub-final",
+        seq: 1,
+        stream: "assistant",
+        ts: Date.now(),
+        data: { text: "done" },
+      });
+
+      handler({
+        runId: "run-sub-final",
+        seq: 2,
+        stream: "lifecycle",
+        ts: Date.now(),
+        data: { phase: "end" },
+      });
+
+      const chatCalls = chatBroadcastCalls(broadcast);
+      const finalCall = chatCalls.find(([, p]) => p.state === "final");
+      expect(finalCall).toBeDefined();
+      expect(finalCall![1]).toMatchObject({
+        sessionKey: "agent:coder:subagent:abc",
+        spawnedBy: "agent:conductor:task:parent-1",
+        state: "final",
+      });
+    });
+
+    it("omits spawnedBy from chat broadcasts for non-subagent sessions", () => {
+      vi.mocked(loadGatewaySessionRow).mockReturnValue({
+        key: "agent:main:main",
+        kind: "direct",
+        updatedAt: null,
+      });
+
+      const { broadcast, handler, chatRunState } = createHarness({
+        resolveSessionKeyForRun: () => "agent:main:main",
+      });
+
+      chatRunState.registry.add("run-main", {
+        sessionKey: "agent:main:main",
+        clientRunId: "client-main",
+      });
+
+      handler({
+        runId: "run-main",
+        seq: 1,
+        stream: "assistant",
+        ts: Date.now(),
+        data: { text: "hello from main" },
+      });
+
+      const chatCalls = chatBroadcastCalls(broadcast);
+      expect(chatCalls.length).toBeGreaterThanOrEqual(1);
+      expect(chatCalls[0][1]).not.toHaveProperty("spawnedBy");
+    });
+
+    it("skips session row load entirely for session keys that cannot carry lineage", () => {
+      const { broadcast, handler, chatRunState } = createHarness({
+        resolveSessionKeyForRun: () => "agent:main:main",
+      });
+
+      chatRunState.registry.add("run-no-lineage", {
+        sessionKey: "agent:main:main",
+        clientRunId: "client-no-lineage",
+      });
+
+      for (let seq = 1; seq <= 5; seq++) {
+        handler({
+          runId: "run-no-lineage",
+          seq,
+          stream: "assistant",
+          ts: Date.now() + seq * 200,
+          data: { text: `message ${seq}` },
+        });
+      }
+
+      // The chat delta path invokes resolveSpawnedBy only. Non-subagent,
+      // non-acp keys cannot carry spawnedBy (see supportsSpawnLineage in
+      // sessions-patch.ts), so resolveSpawnedBy must short-circuit without
+      // ever calling loadGatewaySessionRow on this hot path.
+      expect(loadGatewaySessionRow).not.toHaveBeenCalled();
+
+      const chatCalls = chatBroadcastCalls(broadcast);
+      expect(chatCalls.length).toBeGreaterThanOrEqual(1);
+      expect(chatCalls[0][1]).not.toHaveProperty("spawnedBy");
+    });
+
+    it("includes spawnedBy in non-tool agent event broadcasts for subagent sessions", () => {
+      vi.mocked(loadGatewaySessionRow).mockReturnValue({
+        key: "agent:coder:subagent:xyz",
+        kind: "direct",
+        updatedAt: null,
+        spawnedBy: "agent:conductor:task:parent-2",
+      });
+
+      const { broadcast, handler } = createHarness({
+        resolveSessionKeyForRun: () => "agent:coder:subagent:xyz",
+      });
+
+      registerAgentRunContext("run-agent-sub", { sessionKey: "agent:coder:subagent:xyz" });
+
+      handler({
+        runId: "run-agent-sub",
+        seq: 1,
+        stream: "lifecycle",
+        ts: Date.now(),
+        data: { phase: "start" },
+      });
+
+      const agentCalls = broadcast.mock.calls.filter(([event]) => event === "agent");
+      expect(agentCalls.length).toBeGreaterThanOrEqual(1);
+      expect(agentCalls[0][1]).toMatchObject({
+        sessionKey: "agent:coder:subagent:xyz",
+        spawnedBy: "agent:conductor:task:parent-2",
+      });
+
+      resetAgentRunContextForTest();
+    });
+
+    it("includes spawnedBy in chat error final broadcasts for subagent sessions", () => {
+      vi.mocked(loadGatewaySessionRow).mockReturnValue({
+        key: "agent:coder:subagent:err",
+        kind: "direct",
+        updatedAt: null,
+        spawnedBy: "agent:conductor:task:parent-err",
+      });
+
+      const { broadcast, handler, chatRunState } = createHarness({
+        resolveSessionKeyForRun: () => "agent:coder:subagent:err",
+        lifecycleErrorRetryGraceMs: 0,
+      });
+
+      chatRunState.registry.add("run-sub-err", {
+        sessionKey: "agent:coder:subagent:err",
+        clientRunId: "client-sub-err",
+      });
+
+      handler({
+        runId: "run-sub-err",
+        seq: 1,
+        stream: "assistant",
+        ts: Date.now(),
+        data: { text: "partial" },
+      });
+
+      handler({
+        runId: "run-sub-err",
+        seq: 2,
+        stream: "lifecycle",
+        ts: Date.now(),
+        data: { phase: "error", error: "provider failed" },
+      });
+
+      const chatCalls = chatBroadcastCalls(broadcast);
+      const errorCall = chatCalls.find(([, p]) => p.state === "error");
+      expect(errorCall).toBeDefined();
+      expect(errorCall![1]).toMatchObject({
+        sessionKey: "agent:coder:subagent:err",
+        spawnedBy: "agent:conductor:task:parent-err",
+        state: "error",
+      });
+    });
+
+    it("includes spawnedBy in flushed chat delta for subagent sessions", () => {
+      let now = 20_000;
+      const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+
+      vi.mocked(loadGatewaySessionRow).mockReturnValue({
+        key: "agent:coder:subagent:flush",
+        kind: "direct",
+        updatedAt: null,
+        spawnedBy: "agent:conductor:task:parent-flush",
+      });
+
+      const { broadcast, chatRunState, toolEventRecipients, handler } = createHarness({
+        resolveSessionKeyForRun: () => "agent:coder:subagent:flush",
+      });
+
+      chatRunState.registry.add("run-sub-flush", {
+        sessionKey: "agent:coder:subagent:flush",
+        clientRunId: "client-sub-flush",
+      });
+      registerAgentRunContext("run-sub-flush", {
+        sessionKey: "agent:coder:subagent:flush",
+        verboseLevel: "off",
+      });
+      toolEventRecipients.add("run-sub-flush", "conn-flush");
+
+      handler({
+        runId: "run-sub-flush",
+        seq: 1,
+        stream: "assistant",
+        ts: Date.now(),
+        data: { text: "before tool" },
+      });
+
+      now = 20_050;
+      handler({
+        runId: "run-sub-flush",
+        seq: 2,
+        stream: "assistant",
+        ts: Date.now(),
+        data: { text: "before tool expanded" },
+      });
+
+      handler({
+        runId: "run-sub-flush",
+        seq: 3,
+        stream: "tool",
+        ts: Date.now(),
+        data: { phase: "start", name: "exec", toolCallId: "tool-flush-sub" },
+      });
+
+      const chatCalls = chatBroadcastCalls(broadcast);
+      const flushedDelta = chatCalls.find(
+        ([, p]) => p.state === "delta" && p.message?.content?.[0]?.text === "before tool expanded",
+      );
+      expect(flushedDelta).toBeDefined();
+      expect(flushedDelta![1]).toMatchObject({
+        spawnedBy: "agent:conductor:task:parent-flush",
+      });
+
+      nowSpy.mockRestore();
+      resetAgentRunContextForTest();
+    });
+
+    it("includes spawnedBy in seq gap error broadcasts for subagent sessions", () => {
+      vi.mocked(loadGatewaySessionRow).mockReturnValue({
+        key: "agent:coder:subagent:gap",
+        kind: "direct",
+        updatedAt: null,
+        spawnedBy: "agent:conductor:task:parent-gap",
+      });
+
+      const { broadcast, handler } = createHarness({
+        resolveSessionKeyForRun: () => "agent:coder:subagent:gap",
+      });
+
+      registerAgentRunContext("run-sub-gap", { sessionKey: "agent:coder:subagent:gap" });
+
+      handler({
+        runId: "run-sub-gap",
+        seq: 1,
+        stream: "lifecycle",
+        ts: Date.now(),
+        data: { phase: "start" },
+      });
+
+      handler({
+        runId: "run-sub-gap",
+        seq: 5,
+        stream: "assistant",
+        ts: Date.now(),
+        data: { text: "skipped seq" },
+      });
+
+      const agentCalls = broadcast.mock.calls.filter(([event]) => event === "agent");
+      const gapError = agentCalls.find(
+        ([, p]) => p.stream === "error" && p.data?.reason === "seq gap",
+      );
+      expect(gapError).toBeDefined();
+      expect(gapError![1]).toMatchObject({
+        sessionKey: "agent:coder:subagent:gap",
+        spawnedBy: "agent:conductor:task:parent-gap",
+        data: { reason: "seq gap", expected: 2, received: 5 },
+      });
+
+      resetAgentRunContextForTest();
+    });
+
+    it("retries spawnedBy lookup when the first read returns null", () => {
+      vi.mocked(loadGatewaySessionRow)
+        .mockReturnValueOnce({
+          key: "agent:coder:subagent:late-patch",
+          kind: "direct",
+          updatedAt: null,
+        })
+        .mockReturnValue({
+          key: "agent:coder:subagent:late-patch",
+          kind: "direct",
+          updatedAt: null,
+          spawnedBy: "agent:conductor:task:parent-late",
+        });
+
+      vi.useFakeTimers();
+      vi.setSystemTime(30_000);
+
+      const { broadcast, handler, chatRunState } = createHarness({
+        resolveSessionKeyForRun: () => "agent:coder:subagent:late-patch",
+      });
+
+      chatRunState.registry.add("run-late-patch", {
+        sessionKey: "agent:coder:subagent:late-patch",
+        clientRunId: "client-late-patch",
+      });
+
+      handler({
+        runId: "run-late-patch",
+        seq: 1,
+        stream: "assistant",
+        ts: 30_000,
+        data: { text: "message 1" },
+      });
+
+      // Advance past the 150 ms delta throttle so the next event goes through.
+      vi.setSystemTime(30_500);
+      handler({
+        runId: "run-late-patch",
+        seq: 2,
+        stream: "assistant",
+        ts: 30_500,
+        data: { text: "message 1 expanded" },
+      });
+
+      const chatCalls = chatBroadcastCalls(broadcast);
+      const latePatchedCall = chatCalls.find(
+        ([, p]) => p.spawnedBy === "agent:conductor:task:parent-late",
+      );
+      expect(latePatchedCall).toBeDefined();
+    });
+
+    it("collapses pre-patch miss bursts to one load within the refetch window", () => {
+      vi.mocked(loadGatewaySessionRow).mockReturnValue({
+        key: "agent:coder:subagent:burst",
+        kind: "direct",
+        updatedAt: null,
+      });
+
+      vi.useFakeTimers();
+      vi.setSystemTime(50_000);
+
+      const { handler, chatRunState } = createHarness({
+        resolveSessionKeyForRun: () => "agent:coder:subagent:burst",
+      });
+
+      // Fire five events back-to-back (each inside the 500 ms negative-cache
+      // window). Only the first should hit loadGatewaySessionRow; the rest
+      // should short-circuit on the miss timestamp.
+      for (let seq = 1; seq <= 5; seq++) {
+        chatRunState.registry.add(`run-burst-${seq}`, {
+          sessionKey: "agent:coder:subagent:burst",
+          clientRunId: `client-burst-${seq}`,
+        });
+        handler({
+          runId: `run-burst-${seq}`,
+          seq: 1,
+          stream: "assistant",
+          ts: 50_000 + seq,
+          data: { text: `m${seq}` },
+        });
+      }
+
+      expect(loadGatewaySessionRow).toHaveBeenCalledTimes(1);
+    });
+
+    it("evicts oldest entry when spawnedByCache fills past the cap", () => {
+      // Return a row with spawnedBy for every distinct session key so each
+      // new key fills one cache slot.
+      vi.mocked(loadGatewaySessionRow).mockImplementation((key: string) => ({
+        key,
+        kind: "direct",
+        updatedAt: null,
+        spawnedBy: `agent:conductor:task:parent-${key}`,
+      }));
+
+      const { handler, chatRunState } = createHarness();
+      const oldestKey = "agent:coder:subagent:evict-oldest";
+
+      const fireOnce = (sessionKey: string, idx: number) => {
+        const runId = `run-${idx}`;
+        chatRunState.registry.add(runId, { sessionKey, clientRunId: `client-${idx}` });
+        handler({
+          runId,
+          seq: 1,
+          stream: "assistant",
+          ts: Date.now(),
+          data: { text: `m${idx}` },
+        });
+      };
+
+      fireOnce(oldestKey, 0);
+      for (let i = 1; i <= SPAWNED_BY_CACHE_CAP; i++) {
+        fireOnce(`agent:coder:subagent:evict-${i}`, i);
+      }
+
+      // oldestKey was inserted first, so once we pushed cap+1 distinct keys
+      // through it must have been evicted. Re-resolving triggers a fresh load.
+      const loadsBefore = vi.mocked(loadGatewaySessionRow).mock.calls.length;
+      fireOnce(oldestKey, SPAWNED_BY_CACHE_CAP + 1);
+      const loadsAfter = vi.mocked(loadGatewaySessionRow).mock.calls.length;
+      expect(loadsAfter).toBeGreaterThan(loadsBefore);
+    });
+
+    it("clears cache on terminal lifecycle so a reused session key sees fresh lineage", () => {
+      const sessionKey = "agent:tool:acp:binding:telegram:user:deadbeef";
+      vi.mocked(loadGatewaySessionRow)
+        .mockReturnValueOnce({
+          key: sessionKey,
+          kind: "direct",
+          updatedAt: null,
+          spawnedBy: "agent:conductor:task:parent-A",
+        })
+        .mockReturnValue({
+          key: sessionKey,
+          kind: "direct",
+          updatedAt: null,
+          spawnedBy: "agent:conductor:task:parent-B",
+        });
+
+      const { broadcast, handler, chatRunState } = createHarness({
+        resolveSessionKeyForRun: () => sessionKey,
+      });
+
+      // Run A caches parent-A.
+      chatRunState.registry.add("run-A", { sessionKey, clientRunId: "client-A" });
+      handler({
+        runId: "run-A",
+        seq: 1,
+        stream: "assistant",
+        ts: Date.now(),
+        data: { text: "first" },
+      });
+      handler({
+        runId: "run-A",
+        seq: 2,
+        stream: "lifecycle",
+        ts: Date.now(),
+        data: { phase: "end" },
+      });
+
+      // Run B (same sessionKey, deleted+recreated by sessions.delete +
+      // deterministic ACP binding key) must see parent-B, not cached parent-A.
+      chatRunState.registry.add("run-B", { sessionKey, clientRunId: "client-B" });
+      handler({
+        runId: "run-B",
+        seq: 1,
+        stream: "assistant",
+        ts: Date.now(),
+        data: { text: "second" },
+      });
+
+      const chatCalls = chatBroadcastCalls(broadcast);
+      const runBDelta = chatCalls.find(([, p]) => p.runId === "client-B" && p.state === "delta");
+      expect(runBDelta).toBeDefined();
+      expect(runBDelta![1].spawnedBy).toBe("agent:conductor:task:parent-B");
+    });
+
+    it("resolves spawnedBy from session row only once per sessionKey", () => {
+      vi.mocked(loadGatewaySessionRow).mockReturnValue({
+        key: "agent:coder:subagent:cached",
+        kind: "direct",
+        updatedAt: null,
+        spawnedBy: "agent:conductor:task:parent-cached",
+      });
+
+      const { broadcast, handler, chatRunState } = createHarness({
+        resolveSessionKeyForRun: () => "agent:coder:subagent:cached",
+      });
+
+      chatRunState.registry.add("run-cache-test", {
+        sessionKey: "agent:coder:subagent:cached",
+        clientRunId: "client-cache-test",
+      });
+
+      for (let seq = 1; seq <= 5; seq++) {
+        handler({
+          runId: "run-cache-test",
+          seq,
+          stream: "assistant",
+          ts: Date.now() + seq * 200,
+          data: { text: `message ${seq}` },
+        });
+      }
+
+      const chatCalls = chatBroadcastCalls(broadcast);
+      expect(chatCalls.length).toBeGreaterThanOrEqual(1);
+      for (const [, payload] of chatCalls) {
+        expect(payload.spawnedBy).toBe("agent:conductor:task:parent-cached");
+      }
+
+      expect(loadGatewaySessionRow).toHaveBeenCalledTimes(1);
+    });
   });
 });
