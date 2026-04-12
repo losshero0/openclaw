@@ -2,17 +2,25 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { AgentMessage } from "@mariozechner/pi-agent-core";
+import type { ExtensionAPI, ToolResultEvent } from "@mariozechner/pi-coding-agent";
 import { SessionManager } from "@mariozechner/pi-coding-agent";
-import { describe, expect, it, afterEach } from "vitest";
+import { describe, expect, it, afterEach, vi } from "vitest";
 import {
+  getGlobalHookRunner,
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
 } from "../plugins/hook-runner-global.js";
 import { loadOpenClawPlugins } from "../plugins/loader.js";
+import { buildEmbeddedExtensionFactories } from "./pi-embedded-runner/extensions.js";
+import { installToolResultContextGuard } from "./pi-embedded-runner/tool-result-context-guard.js";
 import { guardSessionManager } from "./session-tool-result-guard-wrapper.js";
 
 const EMPTY_PLUGIN_SCHEMA = { type: "object", additionalProperties: false, properties: {} };
 const originalBundledPluginsDir = process.env.OPENCLAW_BUNDLED_PLUGINS_DIR;
+type ToolResultPatch = {
+  content?: ToolResultEvent["content"];
+  details?: unknown;
+};
 
 function writeTempPlugin(params: { dir: string; id: string; body: string }): string {
   const pluginDir = path.join(params.dir, params.id);
@@ -34,29 +42,152 @@ function writeTempPlugin(params: { dir: string; id: string; body: string }): str
   return file;
 }
 
-function appendToolCallAndResult(sm: ReturnType<typeof SessionManager.inMemory>) {
+function appendToolCall(sm: ReturnType<typeof SessionManager.inMemory>) {
   const appendMessage = sm.appendMessage.bind(sm) as unknown as (message: AgentMessage) => void;
   appendMessage({
     role: "assistant",
     content: [{ type: "toolCall", id: "call_1", name: "read", arguments: {} }],
   } as AgentMessage);
+}
 
-  appendMessage({
+function createToolResult(text = "ok"): AgentMessage {
+  return {
     role: "toolResult",
     toolCallId: "call_1",
+    toolName: "read",
     isError: false,
-    content: [{ type: "text", text: "ok" }],
+    content: [{ type: "text", text }],
     details: { big: "x".repeat(10_000) },
-  } as any);
+  } as AgentMessage;
+}
+
+function appendToolResult(
+  sm: ReturnType<typeof SessionManager.inMemory>,
+  message: AgentMessage = createToolResult(),
+) {
+  const appendMessage = sm.appendMessage.bind(sm) as unknown as (message: AgentMessage) => void;
+  appendMessage({
+    ...(message as unknown as Record<string, unknown>),
+  } as unknown as AgentMessage);
+}
+
+function appendToolCallAndResult(sm: ReturnType<typeof SessionManager.inMemory>) {
+  appendToolCall(sm);
+  appendToolResult(sm);
 }
 
 function getPersistedToolResult(sm: ReturnType<typeof SessionManager.inMemory>) {
+  const messages = getPersistedMessages(sm);
+  return messages.find((m) => (m as any).role === "toolResult") as any;
+}
+
+function getPersistedMessages(sm: ReturnType<typeof SessionManager.inMemory>) {
   const messages = sm
     .getEntries()
     .filter((e) => e.type === "message")
     .map((e) => (e as { message: AgentMessage }).message);
 
-  return messages.find((m) => (m as any).role === "toolResult") as any;
+  return messages;
+}
+
+function getToolResultText(message: AgentMessage | undefined): string {
+  const content = (message as { content?: unknown } | undefined)?.content;
+  if (typeof content === "string") {
+    return content;
+  }
+  if (!Array.isArray(content)) {
+    return "";
+  }
+  const block = content.find(
+    (entry) => entry && typeof entry === "object" && (entry as { type?: unknown }).type === "text",
+  ) as { text?: string } | undefined;
+  return typeof block?.text === "string" ? block.text : "";
+}
+
+function normalizeToolResultEventContent(content: unknown): ToolResultEvent["content"] {
+  if (Array.isArray(content)) {
+    return content as ToolResultEvent["content"];
+  }
+  if (typeof content === "string") {
+    return [{ type: "text", text: content }];
+  }
+  return [];
+}
+
+function toToolResultEvent(message: AgentMessage): ToolResultEvent {
+  const record = message as unknown as Record<string, unknown>;
+  return {
+    type: "tool_result",
+    toolName: typeof record.toolName === "string" ? record.toolName : "read",
+    toolCallId: typeof record.toolCallId === "string" ? record.toolCallId : "call_1",
+    input: { path: "README.md" },
+    content: normalizeToolResultEventContent(record.content),
+    details: record.details,
+    isError: record.isError === true,
+  } as ToolResultEvent;
+}
+
+function applyToolResultPatch(
+  message: AgentMessage,
+  patch: ToolResultPatch | undefined,
+): AgentMessage {
+  if (!patch) {
+    return message;
+  }
+  return {
+    ...(message as unknown as Record<string, unknown>),
+    ...(patch.content !== undefined ? { content: patch.content } : {}),
+    ...(patch.details !== undefined ? { details: patch.details } : {}),
+  } as unknown as AgentMessage;
+}
+
+function canonicalizeToolResultThroughBridge(message: AgentMessage): AgentMessage {
+  const hookRunner = getGlobalHookRunner();
+  const factories = buildEmbeddedExtensionFactories({
+    cfg: undefined,
+    sessionManager: {} as SessionManager,
+    provider: "openai",
+    modelId: "gpt-5.4",
+    model: undefined,
+    hookRunner: hookRunner ?? undefined,
+    agentId: "main",
+    sessionKey: "main",
+    sessionId: "session-1",
+    runId: "run-1",
+  });
+  if (factories.length === 0) {
+    return message;
+  }
+
+  let currentMessage = message;
+  for (const factory of factories) {
+    const on = vi.fn();
+    void factory({
+      on,
+    } as unknown as ExtensionAPI);
+    const toolResultHandler = on.mock.calls.find(
+      ([eventName]) => eventName === "tool_result",
+    )?.[1] as ((event: ToolResultEvent) => ToolResultPatch | undefined) | undefined;
+    const patch = toolResultHandler?.(toToolResultEvent(currentMessage));
+    currentMessage = applyToolResultPatch(currentMessage, patch);
+  }
+
+  return currentMessage;
+}
+
+async function serializeFutureTurnModelContext(messages: AgentMessage[]): Promise<string> {
+  const agent: {
+    transformContext?: (
+      messages: AgentMessage[],
+      signal: AbortSignal,
+    ) => AgentMessage[] | Promise<AgentMessage[]>;
+  } = {};
+  installToolResultContextGuard({
+    agent,
+    contextWindowTokens: 100_000,
+  });
+  const transformed = await agent.transformContext?.(messages, new AbortController().signal);
+  return JSON.stringify(transformed);
 }
 
 afterEach(() => {
@@ -133,6 +264,171 @@ describe("tool_result_persist hook", () => {
     expect(toolResult.role).toBe("toolResult");
     expect(toolResult.toolCallId).toBe("call_1");
     expect(Array.isArray(toolResult.content)).toBe(true);
+  });
+
+  it("persists the canonical tool result by default when no persist hook rewrites it", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-toolpersist-canonical-"));
+    process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = "/nonexistent/bundled/plugins";
+
+    const plugin = writeTempPlugin({
+      dir: tmp,
+      id: "canonical-only",
+      body: `export default { id: "canonical-only", register(api) {
+  api.on("tool_result_before_model", (event) => ({
+    result: {
+      ...event.result,
+      content: [{ type: "text", text: "canonical text" }],
+      details: null,
+    },
+  }), { priority: 10 });
+} };`,
+    });
+
+    const registry = loadOpenClawPlugins({
+      cache: false,
+      workspaceDir: tmp,
+      config: {
+        plugins: {
+          load: { paths: [plugin] },
+          allow: ["canonical-only"],
+        },
+      },
+    });
+    initializeGlobalHookRunner(registry);
+
+    const sm = guardSessionManager(SessionManager.inMemory(), {
+      agentId: "main",
+      sessionKey: "main",
+    });
+    const canonical = canonicalizeToolResultThroughBridge(createToolResult("raw text"));
+    appendToolCall(sm);
+    appendToolResult(sm, canonical);
+
+    const persisted = getPersistedToolResult(sm) as AgentMessage;
+    expect(getToolResultText(canonical)).toBe("canonical text");
+    expect(getToolResultText(persisted)).toBe("canonical text");
+    expect((persisted as { details?: unknown }).details).toEqual({});
+  });
+
+  it("allows tool_result_persist to rewrite persistence after canonicalization", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-toolpersist-diverge-"));
+    process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = "/nonexistent/bundled/plugins";
+
+    const plugin = writeTempPlugin({
+      dir: tmp,
+      id: "persist-and-model",
+      body: `export default { id: "persist-and-model", register(api) {
+  api.on("tool_result_before_model", (event) => ({
+    result: {
+      ...event.result,
+      content: [{ type: "text", text: "canonical text" }],
+      details: null,
+    },
+  }), { priority: 10 });
+  api.on("tool_result_persist", (event) => ({
+    message: {
+      ...event.message,
+      content: [{ type: "text", text: "persisted text" }],
+    },
+  }), { priority: 10 });
+} };`,
+    });
+
+    const registry = loadOpenClawPlugins({
+      cache: false,
+      workspaceDir: tmp,
+      config: {
+        plugins: {
+          load: { paths: [plugin] },
+          allow: ["persist-and-model"],
+        },
+      },
+    });
+    initializeGlobalHookRunner(registry);
+
+    const sm = guardSessionManager(SessionManager.inMemory(), {
+      agentId: "main",
+      sessionKey: "main",
+    });
+    const canonical = canonicalizeToolResultThroughBridge(createToolResult("raw text"));
+    appendToolCall(sm);
+    appendToolResult(sm, canonical);
+
+    const persisted = getPersistedToolResult(sm) as AgentMessage;
+    expect(getToolResultText(canonical)).toBe("canonical text");
+    expect(getToolResultText(persisted)).toBe("persisted text");
+    expect(getToolResultText(getPersistedMessages(sm).find((m) => m.role === "toolResult"))).toBe(
+      "persisted text",
+    );
+  });
+
+  it("keeps future-turn request context stable when deterministic canonicalization drops raw output", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-toolpersist-stable-"));
+    process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = "/nonexistent/bundled/plugins";
+
+    const plugin = writeTempPlugin({
+      dir: tmp,
+      id: "canonical-stable",
+      body: `export default { id: "canonical-stable", register(api) {
+  api.on("tool_result_before_model", (event) => ({
+    result: {
+      ...event.result,
+      content: [{
+        type: "text",
+        text: "summary: read output stored out-of-band\\nrawRef: plugin://raw/read/call_1",
+      }],
+      details: {
+        summary: "read output stored out-of-band",
+        rawRef: "plugin://raw/read/call_1",
+      },
+    },
+  }), { priority: 10 });
+} };`,
+    });
+
+    const registry = loadOpenClawPlugins({
+      cache: false,
+      workspaceDir: tmp,
+      config: {
+        plugins: {
+          load: { paths: [plugin] },
+          allow: ["canonical-stable"],
+        },
+      },
+    });
+    initializeGlobalHookRunner(registry);
+
+    const buildFutureTurnBytes = async (rawMarker: string) => {
+      const sm = guardSessionManager(SessionManager.inMemory(), {
+        agentId: "main",
+        sessionKey: "main",
+      });
+      const raw = {
+        ...(createToolResult(`volatile ${rawMarker} ${"x".repeat(20_000)}`) as unknown as Record<
+          string,
+          unknown
+        >),
+        details: {
+          rawMarker,
+          output: `${rawMarker} ${"y".repeat(20_000)}`,
+        },
+      } as unknown as AgentMessage;
+      const canonical = canonicalizeToolResultThroughBridge(raw);
+      appendToolCall(sm);
+      appendToolResult(sm, canonical);
+      return await serializeFutureTurnModelContext(getPersistedMessages(sm));
+    };
+
+    const first = await buildFutureTurnBytes("RAW_A");
+    const second = await buildFutureTurnBytes("RAW_B");
+
+    expect(first).toBe(second);
+    expect(first).toContain("summary: read output stored out-of-band");
+    expect(first).toContain("plugin://raw/read/call_1");
+    expect(first).not.toContain("RAW_A");
+    expect(first).not.toContain("RAW_B");
+    expect(second).not.toContain("RAW_A");
+    expect(second).not.toContain("RAW_B");
   });
 });
 
