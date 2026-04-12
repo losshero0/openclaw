@@ -653,13 +653,22 @@ function resolveSetupChannelRegistration(moduleExport: unknown): {
   }
   const setup = resolved as {
     plugin?: unknown;
+    loadSetupPlugin?: (() => unknown) | undefined;
   };
-  if (!setup.plugin || typeof setup.plugin !== "object") {
-    return {};
+  if (setup.plugin && typeof setup.plugin === "object") {
+    return {
+      plugin: setup.plugin as ChannelPlugin,
+    };
   }
-  return {
-    plugin: setup.plugin as ChannelPlugin,
-  };
+  if (typeof setup.loadSetupPlugin === "function") {
+    const loaded = setup.loadSetupPlugin();
+    if (loaded && typeof loaded === "object") {
+      return {
+        plugin: loaded as ChannelPlugin,
+      };
+    }
+  }
+  return {};
 }
 
 function shouldLoadChannelPluginInSetupRuntime(params: {
@@ -1633,23 +1642,39 @@ export function loadOpenClawPlugins(options: PluginLoadOptions = {}): PluginRegi
         (registrationMode === "setup-only" || registrationMode === "setup-runtime") &&
         manifestRecord.setupSource
       ) {
-        const setupRegistration = resolveSetupChannelRegistration(mod);
-        if (setupRegistration.plugin) {
-          if (setupRegistration.plugin.id && setupRegistration.plugin.id !== record.id) {
-            pushPluginLoadError(
-              `plugin id mismatch (config uses "${record.id}", setup export uses "${setupRegistration.plugin.id}")`,
-            );
+        try {
+          const setupRegistration = resolveSetupChannelRegistration(mod);
+          if (setupRegistration.plugin) {
+            if (setupRegistration.plugin.id && setupRegistration.plugin.id !== record.id) {
+              pushPluginLoadError(
+                `plugin id mismatch (config uses "${record.id}", setup export uses "${setupRegistration.plugin.id}")`,
+              );
+              continue;
+            }
+            const api = createApi(record, {
+              config: cfg,
+              pluginConfig: {},
+              hookPolicy: entry?.hooks,
+              registrationMode,
+            });
+            api.registerChannel(setupRegistration.plugin);
+            registry.plugins.push(record);
+            seenIds.set(pluginId, candidate.origin);
             continue;
           }
-          const api = createApi(record, {
-            config: cfg,
-            pluginConfig: {},
-            hookPolicy: entry?.hooks,
-            registrationMode,
+        } catch (err) {
+          recordPluginError({
+            logger,
+            registry,
+            record,
+            seenIds,
+            pluginId,
+            origin: candidate.origin,
+            phase: "load",
+            error: err,
+            logPrefix: `[plugins] ${record.id} failed to load setup entry from ${safeSource}: `,
+            diagnosticMessagePrefix: "failed to load setup entry: ",
           });
-          api.registerChannel(setupRegistration.plugin);
-          registry.plugins.push(record);
-          seenIds.set(pluginId, candidate.origin);
           continue;
         }
       }

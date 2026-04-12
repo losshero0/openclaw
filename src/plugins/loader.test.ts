@@ -521,6 +521,8 @@ function createSetupEntryChannelPluginFixture(params: {
   fullBlurb: string;
   setupBlurb: string;
   configured: boolean;
+  setupEntryShape?: "direct" | "bundled";
+  setupEntryThrowMessage?: string;
   startupDeferConfiguredChannelFullLoadUntilAfterListen?: boolean;
 }) {
   useNoBundledPlugins();
@@ -531,6 +533,37 @@ function createSetupEntryChannelPluginFixture(params: {
   const resolveAccount = params.configured
     ? '({ accountId: "default", token: "configured" })'
     : '({ accountId: "default" })';
+  const setupPluginLiteral = `{
+    id: ${JSON.stringify(params.id)},
+    meta: {
+      id: ${JSON.stringify(params.id)},
+      label: ${JSON.stringify(params.label)},
+      selectionLabel: ${JSON.stringify(params.label)},
+      docsPath: ${JSON.stringify(`/channels/${params.id}`)},
+      blurb: ${JSON.stringify(params.setupBlurb)},
+    },
+    capabilities: { chatTypes: ["direct"] },
+    config: {
+      listAccountIds: () => ${listAccountIds},
+      resolveAccount: () => ${resolveAccount},
+    },
+    outbound: { deliveryMode: "direct" },
+  }`;
+  const setupEntryExport =
+    params.setupEntryShape === "bundled"
+      ? `{
+  kind: "bundled-channel-setup-entry",
+  loadSetupPlugin: () => {
+    ${
+      params.setupEntryThrowMessage
+        ? `throw new Error(${JSON.stringify(params.setupEntryThrowMessage)});`
+        : `return (${setupPluginLiteral});`
+    }
+  },
+}`
+      : `{
+  plugin: ${setupPluginLiteral},
+}`;
 
   fs.writeFileSync(
     path.join(pluginDir, "package.json"),
@@ -598,24 +631,7 @@ module.exports = {
   fs.writeFileSync(
     path.join(pluginDir, "setup-entry.cjs"),
     `require("node:fs").writeFileSync(${JSON.stringify(setupMarker)}, "loaded", "utf-8");
-module.exports = {
-  plugin: {
-    id: ${JSON.stringify(params.id)},
-    meta: {
-      id: ${JSON.stringify(params.id)},
-      label: ${JSON.stringify(params.label)},
-      selectionLabel: ${JSON.stringify(params.label)},
-      docsPath: ${JSON.stringify(`/channels/${params.id}`)},
-      blurb: ${JSON.stringify(params.setupBlurb)},
-    },
-    capabilities: { chatTypes: ["direct"] },
-    config: {
-      listAccountIds: () => ${listAccountIds},
-      resolveAccount: () => ${resolveAccount},
-    },
-    outbound: { deliveryMode: "direct" },
-  },
-};`,
+module.exports = ${setupEntryExport};`,
     "utf-8",
   );
 
@@ -3108,7 +3124,7 @@ module.exports = {
     ).toBe("disabled");
   });
 
-  it.each([
+  const setupEntryScenarios = [
     {
       name: "uses package setupEntry for selected setup-only channel loads",
       fixture: {
@@ -3163,6 +3179,31 @@ module.exports = {
       expectedChannels: 1,
     },
     {
+      name: "uses bundled setupEntry loadSetupPlugin for enabled but unconfigured channel loads",
+      fixture: {
+        id: "setup-runtime-bundled-test",
+        label: "Setup Runtime Bundled Test",
+        packageName: "@openclaw/setup-runtime-bundled-test",
+        fullBlurb: "full entry should not run while unconfigured",
+        setupBlurb: "setup runtime bundled",
+        configured: false,
+        setupEntryShape: "bundled",
+      },
+      load: ({ pluginDir }: { pluginDir: string }) =>
+        loadOpenClawPlugins({
+          cache: false,
+          config: {
+            plugins: {
+              load: { paths: [pluginDir] },
+              allow: ["setup-runtime-bundled-test"],
+            },
+          },
+        }),
+      expectFullLoaded: false,
+      expectSetupLoaded: true,
+      expectedChannels: 1,
+    },
+    {
       name: "does not prefer setupEntry for configured channel loads without startup opt-in",
       fixture: {
         id: "setup-runtime-not-preferred-test",
@@ -3193,14 +3234,64 @@ module.exports = {
       expectSetupLoaded: false,
       expectedChannels: 1,
     },
-  ])("$name", ({ fixture, load, expectFullLoaded, expectSetupLoaded, expectedChannels }) => {
-    const built = createSetupEntryChannelPluginFixture(fixture);
-    const registry = load({ pluginDir: built.pluginDir });
+  ] satisfies ReadonlyArray<{
+    name: string;
+    fixture: Parameters<typeof createSetupEntryChannelPluginFixture>[0];
+    load: ({ pluginDir }: { pluginDir: string }) => ReturnType<typeof loadOpenClawPlugins>;
+    expectFullLoaded: boolean;
+    expectSetupLoaded: boolean;
+    expectedChannels: number;
+  }>;
 
-    expect(fs.existsSync(built.fullMarker)).toBe(expectFullLoaded);
-    expect(fs.existsSync(built.setupMarker)).toBe(expectSetupLoaded);
-    expect(registry.channelSetups).toHaveLength(1);
-    expect(registry.channels).toHaveLength(expectedChannels);
+  it.each(setupEntryScenarios)(
+    "$name",
+    ({ fixture, load, expectFullLoaded, expectSetupLoaded, expectedChannels }) => {
+      const built = createSetupEntryChannelPluginFixture(fixture);
+      const registry = load({ pluginDir: built.pluginDir });
+
+      expect(fs.existsSync(built.fullMarker)).toBe(expectFullLoaded);
+      expect(fs.existsSync(built.setupMarker)).toBe(expectSetupLoaded);
+      expect(registry.channelSetups).toHaveLength(1);
+      expect(registry.channels).toHaveLength(expectedChannels);
+    },
+  );
+
+  it("surfaces bundled setupEntry loadSetupPlugin failures", () => {
+    const built = createSetupEntryChannelPluginFixture({
+      id: "setup-runtime-bundled-error-test",
+      label: "Setup Runtime Bundled Error Test",
+      packageName: "@openclaw/setup-runtime-bundled-error-test",
+      fullBlurb: "full entry should not run while unconfigured",
+      setupBlurb: "setup runtime bundled error",
+      configured: false,
+      setupEntryShape: "bundled",
+      setupEntryThrowMessage: "setup entry exploded",
+    });
+
+    const registry = loadOpenClawPlugins({
+      cache: false,
+      config: {
+        plugins: {
+          load: { paths: [built.pluginDir] },
+          allow: ["setup-runtime-bundled-error-test"],
+        },
+      },
+    });
+
+    const loaded = registry.plugins.find(
+      (entry) => entry.id === "setup-runtime-bundled-error-test",
+    );
+    expect(loaded?.status).toBe("error");
+    expect(loaded?.error).toContain("setup entry exploded");
+    expect(loaded?.error).not.toContain("missing register/activate");
+    expect(
+      registry.diagnostics.some(
+        (entry) =>
+          entry.level === "error" &&
+          entry.pluginId === "setup-runtime-bundled-error-test" &&
+          entry.message.includes("failed to load setup entry: Error: setup entry exploded"),
+      ),
+    ).toBe(true);
   });
 
   it("prefers setupEntry for configured channel loads during startup when opted in", () => {
