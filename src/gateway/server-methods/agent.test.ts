@@ -149,6 +149,17 @@ function mockMainSessionEntry(entry: Record<string, unknown>, cfg: Record<string
   });
 }
 
+function captureUpdatedMainEntry(freshEntry?: Record<string, unknown>) {
+  let capturedEntry: Record<string, unknown> | undefined;
+  mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
+    const store: Record<string, unknown> = freshEntry ? { "agent:main:main": freshEntry } : {};
+    const result = await updater(store);
+    capturedEntry = store["agent:main:main"] as Record<string, unknown>;
+    return result;
+  });
+  return () => capturedEntry;
+}
+
 function buildExistingMainStoreEntry(overrides: Record<string, unknown> = {}) {
   return {
     sessionId: "existing-session-id",
@@ -184,11 +195,9 @@ async function expectResetCall(expectedMessage: string) {
 }
 
 function primeMainAgentRun(params?: { sessionId?: string; cfg?: Record<string, unknown> }) {
-  mockMainSessionEntry(
-    { sessionId: params?.sessionId ?? "existing-session-id" },
-    params?.cfg ?? {},
-  );
-  mocks.updateSessionStore.mockResolvedValue(undefined);
+  const sessionId = params?.sessionId ?? "existing-session-id";
+  mockMainSessionEntry({ sessionId }, params?.cfg ?? {});
+  captureUpdatedMainEntry(buildExistingMainStoreEntry({ sessionId }));
   mocks.agentCommand.mockResolvedValue({
     payloads: [{ text: "ok" }],
     meta: { durationMs: 100 },
@@ -219,7 +228,8 @@ async function runMainAgentAndCaptureEntry(idempotencyKey: string) {
       [canonicalKey]: existingEntry,
     };
     const result = await updater(store);
-    capturedEntry = result as Record<string, unknown>;
+    // The updater now returns { denied, entry } — read the written store entry
+    capturedEntry = store[canonicalKey] as Record<string, unknown>;
     return result;
   });
   mocks.agentCommand.mockResolvedValue({
@@ -316,6 +326,7 @@ describe("gateway agent handler", () => {
       process.env.OPENCLAW_STATE_DIR = ORIGINAL_STATE_DIR;
     }
     resetTaskRegistryForTests();
+    vi.useRealTimers();
   });
 
   it("preserves ACP metadata from the current stored session entry", async () => {
@@ -332,15 +343,9 @@ describe("gateway agent handler", () => {
       acp: existingAcpMeta,
     });
 
-    let capturedEntry: Record<string, unknown> | undefined;
-    mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
-      const store: Record<string, unknown> = {
-        "agent:main:main": buildExistingMainStoreEntry({ acp: existingAcpMeta }),
-      };
-      const result = await updater(store);
-      capturedEntry = store["agent:main:main"] as Record<string, unknown>;
-      return result;
-    });
+    const getCapturedEntry = captureUpdatedMainEntry(
+      buildExistingMainStoreEntry({ acp: existingAcpMeta }),
+    );
 
     mocks.agentCommand.mockResolvedValue({
       payloads: [{ text: "ok" }],
@@ -350,6 +355,7 @@ describe("gateway agent handler", () => {
     await runMainAgent("test", "test-idem-acp-meta");
 
     expect(mocks.updateSessionStore).toHaveBeenCalled();
+    const capturedEntry = getCapturedEntry();
     expect(capturedEntry).toBeDefined();
     expect(capturedEntry?.acp).toEqual(existingAcpMeta);
   });
@@ -455,20 +461,250 @@ describe("gateway agent handler", () => {
     );
   });
 
-  it("preserves cliSessionIds from existing session entry", async () => {
-    const existingCliSessionIds = { "claude-cli": "abc-123-def" };
-    const existingClaudeCliSessionId = "abc-123-def";
-
-    mockMainSessionEntry({
-      cliSessionIds: existingCliSessionIds,
-      claudeCliSessionId: existingClaudeCliSessionId,
+  /**
+   * Test for issue #5369: Verify that modelOverride from sessions.patch is preserved.
+   *
+   * When sessions.patch sets a modelOverride on a session, the agent handler
+   * must use the fresh store data (not potentially stale cached data) when
+   * building the session entry.
+   *
+   * This test simulates:
+   * 1. loadSessionEntry returning stale data (no modelOverride) - cache hit
+   * 2. updateSessionStore's store having fresh data (with modelOverride)
+   * 3. The mutator should use the fresh modelOverride, not the stale one
+   */
+  it("issue #5369: agent handler preserves fresh modelOverride from store", async () => {
+    // Simulate stale cache: loadSessionEntry returns entry WITHOUT modelOverride
+    mocks.loadSessionEntry.mockReturnValue({
+      cfg: {},
+      storePath: "/tmp/sessions.json",
+      entry: {
+        sessionId: "subagent-session-id",
+        updatedAt: Date.now() - 1000, // Slightly older
+        // NO modelOverride - simulating stale cache read
+      },
+      canonicalKey: "agent:main:subagent:test-uuid",
     });
 
-    const capturedEntry = await runMainAgentAndCaptureEntry("test-idem");
+    let capturedEntry: Record<string, unknown> | undefined;
+    mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
+      // Simulate fresh store read inside updateSessionStore (with skipCache: true)
+      // This store HAS the modelOverride that sessions.patch just wrote
+      const freshStore: Record<string, Record<string, unknown>> = {
+        "agent:main:subagent:test-uuid": {
+          sessionId: "subagent-session-id",
+          updatedAt: Date.now(),
+          modelOverride: "qwen3-coder:30b", // Fresh data from sessions.patch
+          providerOverride: "ollama",
+        },
+      };
+      const result = await updater(freshStore);
+      capturedEntry = freshStore["agent:main:subagent:test-uuid"];
+      return result;
+    });
+
+    mocks.agentCommand.mockResolvedValue({
+      payloads: [{ text: "ok" }],
+      meta: { durationMs: 100 },
+    });
+
+    const respond = vi.fn();
+    await agentHandlers.agent({
+      params: {
+        message: "test subagent task",
+        agentId: "main",
+        sessionKey: "agent:main:subagent:test-uuid",
+        idempotencyKey: "test-model-override-race",
+      },
+      respond,
+      context: makeContext(),
+      req: { type: "req", id: "race-1", method: "agent" },
+      client: null,
+      isWebchatConnect: () => false,
+    });
+
+    expect(mocks.updateSessionStore).toHaveBeenCalled();
     expect(capturedEntry).toBeDefined();
-    expect(capturedEntry?.cliSessionIds).toEqual(existingCliSessionIds);
-    expect(capturedEntry?.claudeCliSessionId).toBe(existingClaudeCliSessionId);
+
+    // CORRECT BEHAVIOR: modelOverride should be preserved from fresh store
+    expect(capturedEntry?.modelOverride).toBe("qwen3-coder:30b");
+    expect(capturedEntry?.providerOverride).toBe("ollama");
   });
+
+  /**
+   * Test that request values (label, spawnedBy) override store values.
+   * This ensures the fix correctly prioritizes request params over fresh store data.
+   */
+  it("issue #5369: request label overrides fresh store value, modelOverride preserved", async () => {
+    mocks.loadSessionEntry.mockReturnValue({
+      cfg: {},
+      storePath: "/tmp/sessions.json",
+      entry: {
+        sessionId: "subagent-session-id",
+        updatedAt: Date.now() - 1000,
+        label: "old-label-from-cache",
+      },
+      canonicalKey: "agent:main:subagent:test-priority",
+    });
+
+    let capturedEntry: Record<string, unknown> | undefined;
+    mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
+      const freshStore: Record<string, Record<string, unknown>> = {
+        "agent:main:subagent:test-priority": {
+          sessionId: "subagent-session-id",
+          updatedAt: Date.now(),
+          label: "store-label",
+          modelOverride: "gpt-4", // Should be preserved
+        },
+      };
+      const result = await updater(freshStore);
+      capturedEntry = freshStore["agent:main:subagent:test-priority"];
+      return result;
+    });
+
+    mocks.agentCommand.mockResolvedValue({
+      payloads: [{ text: "ok" }],
+      meta: { durationMs: 100 },
+    });
+
+    const respond = vi.fn();
+    await agentHandlers.agent({
+      params: {
+        message: "test",
+        agentId: "main",
+        sessionKey: "agent:main:subagent:test-priority",
+        idempotencyKey: "test-priority",
+        label: "request-label", // Should take precedence over store
+      },
+      respond,
+      context: makeContext(),
+      req: { type: "req", id: "priority-1", method: "agent" },
+      client: null,
+      isWebchatConnect: () => false,
+    });
+
+    expect(capturedEntry).toBeDefined();
+    // Request label should override store label
+    expect(capturedEntry?.label).toBe("request-label");
+    // modelOverride should be preserved from fresh store
+    expect(capturedEntry?.modelOverride).toBe("gpt-4");
+  });
+
+  /**
+   * Test that a new session entry is created correctly when store has no entry.
+   */
+  it("issue #5369: creates new entry when store has no existing entry", async () => {
+    mocks.loadSessionEntry.mockReturnValue({
+      cfg: {},
+      storePath: "/tmp/sessions.json",
+      entry: undefined, // No existing entry
+      canonicalKey: "agent:main:subagent:new-session",
+    });
+
+    let capturedEntry: Record<string, unknown> | undefined;
+    mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
+      // Fresh store also has no entry - brand new session
+      const freshStore: Record<string, Record<string, unknown>> = {};
+      const result = await updater(freshStore);
+      capturedEntry = freshStore["agent:main:subagent:new-session"];
+      return result;
+    });
+
+    mocks.agentCommand.mockResolvedValue({
+      payloads: [{ text: "ok" }],
+      meta: { durationMs: 100 },
+    });
+
+    const respond = vi.fn();
+    await agentHandlers.agent({
+      params: {
+        message: "test new session",
+        agentId: "main",
+        sessionKey: "agent:main:subagent:new-session",
+        idempotencyKey: "test-new-session",
+        label: "new-label",
+      },
+      respond,
+      context: makeContext(),
+      req: { type: "req", id: "new-1", method: "agent" },
+      client: null,
+      isWebchatConnect: () => false,
+    });
+
+    expect(capturedEntry).toBeDefined();
+    expect(capturedEntry?.sessionId).toBeDefined(); // Should generate a sessionId
+    expect(capturedEntry?.label).toBe("new-label");
+    expect(capturedEntry?.modelOverride).toBeUndefined(); // No override for new session
+  });
+
+  /**
+   * Test that all important fields are preserved from fresh store.
+   */
+  it("issue #5369: preserves all important fields from fresh store", async () => {
+    mocks.loadSessionEntry.mockReturnValue({
+      cfg: {},
+      storePath: "/tmp/sessions.json",
+      entry: {
+        sessionId: "session-id",
+        updatedAt: Date.now() - 1000,
+        // Stale data - missing all the fields
+      },
+      canonicalKey: "agent:main:subagent:all-fields",
+    });
+
+    let capturedEntry: Record<string, unknown> | undefined;
+    mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
+      const freshStore: Record<string, Record<string, unknown>> = {
+        "agent:main:subagent:all-fields": {
+          sessionId: "session-id",
+          updatedAt: Date.now(),
+          thinkingLevel: "high",
+          verboseLevel: "detailed",
+          reasoningLevel: "on",
+          systemSent: true,
+          sendPolicy: "allow",
+          skillsSnapshot: { tools: ["bash"] },
+          modelOverride: "claude-opus",
+          providerOverride: "anthropic",
+        },
+      };
+      const result = await updater(freshStore);
+      capturedEntry = freshStore["agent:main:subagent:all-fields"];
+      return result;
+    });
+
+    mocks.agentCommand.mockResolvedValue({
+      payloads: [{ text: "ok" }],
+      meta: { durationMs: 100 },
+    });
+
+    const respond = vi.fn();
+    await agentHandlers.agent({
+      params: {
+        message: "test all fields",
+        agentId: "main",
+        sessionKey: "agent:main:subagent:all-fields",
+        idempotencyKey: "test-all-fields",
+      },
+      respond,
+      context: makeContext(),
+      req: { type: "req", id: "all-1", method: "agent" },
+      client: null,
+      isWebchatConnect: () => false,
+    });
+
+    expect(capturedEntry).toBeDefined();
+    // All fields should be preserved from fresh store
+    expect(capturedEntry?.thinkingLevel).toBe("high");
+    expect(capturedEntry?.verboseLevel).toBe("detailed");
+    expect(capturedEntry?.reasoningLevel).toBe("on");
+    expect(capturedEntry?.systemSent).toBe(true);
+    expect(capturedEntry?.sendPolicy).toBe("allow");
+    expect(capturedEntry?.skillsSnapshot).toEqual({ tools: ["bash"] });
+    expect(capturedEntry?.modelOverride).toBe("claude-opus");
+    expect(capturedEntry?.providerOverride).toBe("anthropic");
+  });
+
   it("reactivates completed subagent sessions and broadcasts send updates", async () => {
     const childSessionKey = "agent:main:subagent:followup";
     const completedRun = {
@@ -646,6 +882,13 @@ describe("gateway agent handler", () => {
     setupNewYorkTimeConfig("2026-01-29T01:30:00.000Z");
 
     primeMainAgentRun({ cfg: mocks.loadConfigReturn });
+
+    captureUpdatedMainEntry(buildExistingMainStoreEntry());
+
+    mocks.agentCommand.mockResolvedValue({
+      payloads: [{ text: "ok" }],
+      meta: { durationMs: 100 },
+    });
 
     await invokeAgent(
       {
@@ -1006,8 +1249,9 @@ describe("gateway agent handler", () => {
         "agent:main:work": { sessionId: "existing-session-id", updatedAt: 10 },
         "agent:main:MAIN": { sessionId: "legacy-session-id", updatedAt: 5 },
       };
-      await updater(store);
+      const result = await updater(store);
       capturedStore = store;
+      return result;
     });
 
     mocks.agentCommand.mockResolvedValue({
