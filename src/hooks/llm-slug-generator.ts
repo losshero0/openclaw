@@ -20,6 +20,8 @@ import { normalizeLowercaseStringOrEmpty } from "../shared/string-coerce.js";
 
 const log = createSubsystemLogger("llm-slug-generator");
 
+const DEFAULT_SLUG_TIMEOUT_MS = 15_000;
+
 /**
  * Generate a short 1-2 word filename slug from session content using LLM
  */
@@ -62,7 +64,9 @@ Reply with ONLY the slug, nothing else. Examples: "vendor-pitch", "api-design", 
       prompt,
       provider,
       model,
-      timeoutMs: 15_000, // 15 second timeout
+      timeoutMs:
+        (params.cfg.agents?.defaults?.slugGenerator?.timeoutSeconds ?? 0) * 1_000 ||
+        DEFAULT_SLUG_TIMEOUT_MS,
       runId: `slug-gen-${Date.now()}`,
     });
 
