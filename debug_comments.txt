@@ -1,0 +1,3595 @@
+author:	greptile-apps
+association:	contributor
+edited:	true
+status:	none
+--
+<h3>Greptile Summary</h3>
+
+This PR consolidates the vLLM zero-usage display fix by introducing `totalTokensEstimate` — a preserved display count that survives zero-usage reports — while keeping `totalTokensFresh`/`totalTokens` semantically strict for internal logic. It touches three parallel session-update paths (session-store, cron runner, auto-reply), the gateway session builder, and several display utilities.
+
+**After reviewing the full diff and tracing through the estimate preservation logic across all three update paths:**
+
+- The core `totalTokensEstimate` preservation mechanism is correctly implemented in all three paths: `session-store.ts`, `cron/isolated-agent/run.ts`, and `session-usage.ts`. The `prevEstimate ?? prevTotal` fallback chain correctly survives consecutive zero-usage reports.
+- `gateway/session-utils.ts`: The new `resolveGatewaySessionTotalTokens` priority chain is well-ordered, and the `usedEstimate` guard correctly prevents transcript confirmation from falsely marking estimate-backed values as `totalTokensFresh: true`.
+- `auto-reply/status.ts`: The `totalTokens` initialisation correctly uses `??` (not `||`) since `resolveFreshSessionTotalTokens` returns `undefined` — not `0` — for stale totals, making the estimate fallback reachable for the vLLM zero case.
+- `shared/subagents-format.ts`: `resolveTotalTokens` now checks `totalTokensEstimate` before the I/O sum when `allowStaleEstimate: true`, and the redundant two-step `total > 0` pattern has been simplified.
+- `pi-embedded-runner/run.ts`: Zero `promptTokens` in error meta is now correctly gated on `hasAuthoritativeUsage`, preventing spurious estimate overwrites in error paths.
+- All prior concerns from previous review rounds (redundant guards, `??` vs `||`, `usedEstimate` false-positives, estimate overwritten by consecutive zero reports, duplicate step numbering, `totalTokensFresh` type inconsistency in reset paths) appear to be resolved.
+
+**One minor remaining style issue:**
+- `src/cron/isolated-agent/run.ts` lines 744–746: A no-op `else if (...) { // preserve }` block with no executable statements could mislead future contributors.
+
+<h3>Confidence Score: 5/5</h3>
+
+- This PR is safe to merge. The core fix is correctly implemented across all three session-update paths, and all previous blocking issues from prior review rounds have been resolved.
+- After extensive tracing through the estimate preservation logic, the implementation is correct: consecutive zero-usage reports are handled via `prevEstimate ?? prevTotal`, the `usedEstimate` guard prevents false-positive freshness in the gateway layer, `resolveFreshSessionTotalTokens` returns `undefined` (not `0`) for stale totals making the `??` chain safe, and the `pi-embedded-runner` error-path fix correctly gates zero `promptTokens` on `hasAuthoritativeUsage`. The only remaining item is a dead-code `else if` comment block in cron which is a non-blocking style cleanup. The PR has converged well across many rounds of review.
+- No files require special attention — the previously flagged high-risk areas (`session-store.ts`, `cron/isolated-agent/run.ts`, `gateway/session-utils.ts`) all look correct.
+
+<!-- greptile_other_comments_section -->
+
+<details><summary>Prompt To Fix All With AI</summary>
+
+`````markdown
+This is a comment left during a code review.
+Path: src/cron/isolated-agent/run.ts
+Line: 744-746
+
+Comment:
+**No-op `else if` branch is dead code**
+
+The `else if (cronSession.sessionEntry.totalTokensEstimate !== undefined) { // preserve }` block has no executable statements — the estimate is already preserved because `cronSession.sessionEntry` is mutated in-place, so any non-`undefined` estimate simply persists without this branch. A future contributor reading this might add code inside the branch thinking it's an intentional guard, when it actually has no effect today.
+
+Since the actual backfill logic is handled by the early block at lines 642–650, this branch can be removed entirely:
+
+```suggestion
+      if (modelChanged) {
+        cronSession.sessionEntry.totalTokensEstimate = undefined;
+      }
+```
+
+How can I resolve this? If you propose a fix, please make it concise.
+`````
+
+</details>
+
+<sub>Reviews (35): Last reviewed commit: ["fix: allow stale estimates in subagent c..."](https://github.com/openclaw/openclaw/commit/8be7fd05114db4d835892aac0d61938f070afae8) | [Re-trigger Greptile](https://app.greptile.com/api/retrigger?id=25925634)</sub>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `aaa64bec6d`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `62104e29f1`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `0958b11af2`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `a5b7c9bda6`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `de1092e59a`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `ff549c5199`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `65a3724a94`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+https://github.com/openclaw/openclaw/blob/994f55fd77db1593b1b2d124b38dba7bb34ae99c/src/auto-reply/reply/session-usage.ts#L87-L90
+**<sub><sub>![P2 Badge](https://img.shields.io/badge/P2-yellow?style=flat)</sub></sub>  Treat `promptTokens: 0` as a fresh session snapshot**
+
+`deriveSessionTotalTokens()` now accepts `0`, but this guard still requires `promptTokens > 0` before `persistSessionUsageUpdate()` takes the fresh-snapshot path. When a provider reports only `promptTokens: 0` (and no `lastCallUsage`) right after `/new` or a reset, the update falls through to the stale/clear branch instead of persisting an explicit empty context, so `/status`, gateway rows, and TUI views can continue showing an old estimate or `unknown` rather than `0`.
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `82ea06bfd7`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `b11b7a20e7`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `7f3c0905ff`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `0081fd28d2`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `89b19d3796`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `39d7caa69b`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `00cff60f19`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `0cf9b0ebe7`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `05bd1d2283`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `0f0816bf7b`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `51a362036d`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `686e54cd19`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `bc38c05faf`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `558003547e`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `76285d0934`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `9aa7917865`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `690ac38785`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `7c5ec0440e`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `a5040f77aa`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `190377a7ce`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `7ecc37e75a`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `b929fd4578`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `c9577243d8`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `69ea09d1da`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `5b55ec1f38`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `246294b1fe`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `979c7f1c61`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `2773798fdd`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `7d2bd3341c`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `a24e015272`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `77dfe9b0cf`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `d6110d224d`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@codex review
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@codex review
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `d6110d224d`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `95dbe3af8f`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@codex review
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `e1327730c0`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `967db0b37b`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `61400e19f3`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `96b8b5e1fa`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `38d7a02f94`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `50914c6c98`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `29526f94db`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `0f6543e6d8`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `31a3d54583`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `aeb7cb9820`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `88a99d6c9b`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `9d6155d7a5`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `b6e21fed05`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `5e36200507`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `6c7956eafd`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `96a31da284`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `1b76752bf0`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `41816ac793`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `85534021e2`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `d6e945db8d`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `4a5f71d8d5`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `09866e71e9`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+https://github.com/openclaw/openclaw/blob/464f259e7ddde3e9f812a47a8e23fba4590327bd/src/auto-reply/reply/session-updates.ts#L141-L145
+**<sub><sub>![P1 Badge](https://img.shields.io/badge/P1-orange?style=flat)</sub></sub>  Restore compaction session-id rotation updates**
+
+This function no longer accepts or applies `newSessionId`, but compaction callers still pass the rotated session id from agent metadata and then refresh queued followups based on the updated store entry. With `sessionId`/`sessionFile` no longer rewritten here, post-compaction runs keep stale transcript pointers, so subsequent turns can continue against the pre-rotation session metadata instead of the new transcript.
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `66e3660bb8`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `0ea7ebc104`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `41b420fc00`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `eb177a832d`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	none
+--
+
+### 💡 Codex Review
+
+https://github.com/openclaw/openclaw/blob/4cf81dbd57ba4d2468f19903727f2d0642ace3e2/package.json#L3
+**<sub><sub>![P1 Badge](https://img.shields.io/badge/P1-orange?style=flat)</sub></sub>  Keep package version monotonic for release publishing**
+
+This commit downgrades `package.json` from `2026.3.24` to `2026.3.22`, which makes release metadata move backward. The npm release workflow and tag checks read this value directly, so a backward version can block the next publish (or collide with an already published version) even when the code has new changes. The version should stay monotonic on main.
+
+---
+
+https://github.com/openclaw/openclaw/blob/4cf81dbd57ba4d2468f19903727f2d0642ace3e2/src/agents/usage.ts#L193-L197
+**<sub><sub>![P1 Badge](https://img.shields.io/badge/P1-orange?style=flat)</sub></sub>  Keep context totals prompt-only in deriveSessionTotalTokens**
+
+`SessionEntry.totalTokens` is used as a prompt/context snapshot, but this new fallback uses `usage.total` when prompt-side fields are missing. For providers that only emit `total` (prompt + completion), this overcounts context usage by including output tokens, which can inflate status percentages and trigger memory-flush/compaction paths earlier than intended. This fallback should not treat `total` as prompt usage without separating completion tokens.
+
+---
+
+https://github.com/openclaw/openclaw/blob/4cf81dbd57ba4d2468f19903727f2d0642ace3e2/pr_comments.json#L1
+**<sub><sub>![P2 Badge](https://img.shields.io/badge/P2-yellow?style=flat)</sub></sub>  Remove committed PR/issue comment dump artifacts**
+
+This file is a raw GitHub review-comment export and is not referenced by the application. Committing these large dump artifacts adds substantial unrelated payload to the repo, slows clone/CI operations, and risks shipping internal operational metadata with releases. These generated JSON dumps should be removed from the change.
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `d19f1dd835`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `48ef1afff9`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+Fixed the 3 items identified in the latest Codex Review:
+
+1. **Restored monotonic versioning:** Updated `package.json` to `2026.3.24` and regenerated the base config schema.
+2. **Prompt-only context totals:** Refined `deriveSessionTotalTokens` in `usage.ts` to only use `usage.total` when `usage.output` is explicitly 0, ensuring completion tokens aren't incorrectly counted as context.
+3. **Removed dump artifacts:** Deleted the temporary review-comment JSON files (`pr_comments.json`, etc.) from the repository.
+
+Also refined the transcript fallback in `status.ts` to correctly prefer authoritative zero snapshots over stale nonzero estimates.
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `ad047e74fc`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+> One remaining concern: the transcript fallback in buildStatusMessage (status.ts) gates on entry?.totalTokensFresh === undefined
+
+Fixed! I've updated the fallback logic in `buildStatusMessage` to explicitly check for `(freshTotal === undefined || candidate > freshTotal)` and removed the overly strict `entry?.totalTokensFresh === undefined` guard. The transcript can now act as an authoritative fallback when the store lacks fresh data, even if it is explicitly marked stale, effectively resolving the regression.
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `af71ea35f1`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `0a22f2d99f`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `db26b701c9`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `3ed8754186`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+Fixed the remaining issues from the Greptile summary!
+- **src/cron/isolated-agent/run.ts**: Removed the dead `else if` branch in the no-usage block.
+- **src/auto-reply/reply/session-usage.ts**: Simplified the logic by removing the redundant `useFallback` variable and cleaning up the ternary arms.
+
+All previously flagged issues regarding estimate preservation, freshness logic, and transcript fallbacks have also been individually addressed and verified with tests.
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+@greptileai
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `8be7fd0511`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `999ca0a475`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `e89d97263c`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `b5e808197b`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `7123559108`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `da226342a7`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `dcf3ac9fd6`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `c9cecdd302`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `33bff85bfb`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `dc967f54c5`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+I have also removed the machine-specific IP 10.0.0.54 from the isLocalBaseUrl trust check in src/agents/model-auth.ts, as suggested in the recent Codex feedback. The allowlist now only includes standard local hostnames.
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `9bfb222d47`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `f338f6fd34`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `44a9ade819`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `2d9458d9d8`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `56aa90b9da`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `0a6c3cff02`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `251595438f`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `427cb90099`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `1f0e945a4a`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `a121f82656`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `e748171f61`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `a2c78d9684`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `200755ed5c`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `085c89b807`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+I've updated the PR to resolve conflicts with main and addressed recent review feedback.
+
+### Specific fixes applied:
+
+1. **Ignoring zero-only transcript usage in fallbacks**:
+   - Updated  and  to prevent authoritative context data from being overridden by stale zero estimates.
+
+2. **Clearing stale tokens**:
+   - Ensured stale  are cleared when fresh snapshots aren't available in  and the cron runner's  helper ().
+
+3. **Memory-flush gating fix**:
+   - Fixed a regression in  where gating now correctly uses  to avoid triggering unnecessary compactions based on stale estimates.
+
+4. **Session reset estimate preservation**:
+   - Added  to session reset initialization in  to ensure estimates are cleared alongside actual totals.
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+I have updated the PR to resolve conflicts with main and addressed recent review feedback.
+
+### Specific fixes applied:
+
+1. **Ignoring zero-only transcript usage in fallbacks**:
+   - Updated `src/gateway/session-utils.ts` and `src/auto-reply/status.ts` to prevent authoritative context data from being overridden by stale zero estimates.
+
+2. **Clearing stale tokens**:
+   - Ensured stale `totalTokens` are cleared when fresh snapshots are not available in `src/agents/command/session-store.ts` and the cron runner helper (`src/cron/isolated-agent/run.ts`).
+
+3. **Memory-flush gating fix**:
+   - Fixed a regression in `src/auto-reply/reply/memory-flush.ts` where gating now correctly uses `resolveFreshSessionTotalTokens` to avoid triggering unnecessary compactions based on stale estimates.
+
+4. **Session reset estimate preservation**:
+   - Added `totalTokensEstimate` to session reset initialization in `src/auto-reply/reply/agent-runner-session-reset.ts` to ensure estimates are cleared alongside actual totals.
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `c8c789ae4b`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	commented
+--
+I have addressed the remaining Greptile and Codex Review feedback. Here is a summary of the additional fixes:
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `ce020e24ff`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+Here are some automated review suggestions for this pull request.
+
+**Reviewed commit:** `4549d6d79c`
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--
+author:	ryansorr
+association:	none
+edited:	false
+status:	none
+--
+I have addressed the latest feedback and resolved the remaining conflicts.
+
+Specifically:
+1. **src/agents/usage.ts**: Fixed  to include  and  even when  tokens are missing, ensuring cache-only runs are correctly accounted for.
+2. **package.json**: Restored the  export to point back to the dedicated entrypoint, fixing plugin runtime resolution.
+3. **src/gateway/session-utils.ts**: Refactored  to return a result object that explicitly tracks freshness alongside the token count, ensuring  accurately reflects the source of the chosen value.
+4. **src/auto-reply/reply/session-usage.ts**: (Verified) Already correctly handles  as a fresh snapshot.
+5. **src/cron/isolated-agent/run.ts**: (Verified) No-op  block was already removed in a previous update.
+--
+author:	chatgpt-codex-connector
+association:	none
+edited:	false
+status:	commented
+--
+
+### 💡 Codex Review
+
+https://github.com/openclaw/openclaw/blob/dc935e6e1bc1cf35d0e8c7b6862812492d063853/src/auto-reply/status.ts#L489
+**<sub><sub>![P1 Badge](https://img.shields.io/badge/P1-orange?style=flat)</sub></sub>  Replace stale fallback-state reference in status model parsing**
+
+This branch still reads `initialFallbackState.active`, but `initialFallbackState` was removed in the same refactor, so legacy sessions with a provider-qualified runtime model (`entry.model` contains `/` and `entry.modelProvider` is empty) will hit a `ReferenceError` when building `/status`. That turns a status read into a runtime crash for those sessions instead of selecting a lookup model.
+    
+
+<details> <summary>ℹ️ About Codex in GitHub</summary>
+<br/>
+
+Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you
+- Open a pull request for review
+- Mark a draft as ready
+- Comment "@codex review".
+
+If Codex has suggestions, it will comment; otherwise it will react with 👍.
+
+
+
+
+When you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like "@codex address that feedback".
+            
+</details>
+--

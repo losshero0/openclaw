@@ -1196,6 +1196,7 @@ export async function runEmbeddedPiAgent(
                     lastRunPromptUsage,
                     lastAssistant: sessionLastAssistant,
                     lastTurnTotal,
+                    promptTokensOverride: derivePromptTokens(attempt.attemptUsage),
                   }),
                   systemPromptReport: attempt.systemPromptReport,
                   replayInvalid: resolveReplayInvalidForAttempt(),
@@ -1234,6 +1235,7 @@ export async function runEmbeddedPiAgent(
                     lastRunPromptUsage,
                     lastAssistant: sessionLastAssistant,
                     lastTurnTotal,
+                    promptTokensOverride: derivePromptTokens(attempt.attemptUsage),
                   }),
                   systemPromptReport: attempt.systemPromptReport,
                   replayInvalid: resolveReplayInvalidForAttempt(),
@@ -1490,7 +1492,7 @@ export async function runEmbeddedPiAgent(
             model: sessionLastAssistant?.model ?? model.id,
             usage: usageMeta.usage,
             lastCallUsage: usageMeta.lastCallUsage,
-            promptTokens: usageMeta.promptTokens,
+            promptTokens: derivePromptTokens(attempt.attemptUsage) ?? usageMeta.promptTokens,
             compactionCount: autoCompactionCount > 0 ? autoCompactionCount : undefined,
           };
           const finalAssistantVisibleText = resolveFinalAssistantVisibleText(sessionLastAssistant);
