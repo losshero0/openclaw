@@ -342,6 +342,13 @@ export type AgentDefaultsConfig = {
   };
   /** Max concurrent agent runs across all conversations. Default: 1 (sequential). */
   maxConcurrent?: number;
+  /**
+   * Max concurrent tasks per session lane. Session lanes isolate individual chats/conversations.
+   * Default: 1 (sequential per chat). Increase to allow parallel message processing within
+   * the same conversation, reducing perceived latency in high-volume channels like Telegram.
+   * Note: Higher values increase memory usage and may hit provider rate limits.
+   */
+  sessionLaneMaxConcurrent?: number;
   /** Sub-agent defaults (spawned via sessions_spawn). */
   subagents?: {
     /** Default allowlist of target agent ids for sessions_spawn. Use "*" to allow any. */

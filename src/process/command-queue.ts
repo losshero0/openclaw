@@ -3,8 +3,13 @@ import {
   logLaneDequeue,
   logLaneEnqueue,
 } from "../logging/diagnostic-runtime.js";
+import {
+  resolveAgentMaxConcurrent,
+  resolveSessionLaneMaxConcurrent,
+} from "../config/agent-limits.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { CommandLane } from "./lanes.js";
+import type { OpenClawConfig } from "../config/types.js";
 /**
  * Dedicated error type thrown when a queued command is rejected because
  * its lane was cleared.  Callers that fire-and-forget enqueued tasks can
@@ -73,6 +78,7 @@ function getQueueState() {
     lanes: new Map<string, LaneState>(),
     activeTaskWaiters: new Set<ActiveTaskWaiter>(),
     nextTaskId: 1,
+    defaultSessionLaneMaxConcurrent: 1,
   }));
   // Schema migration: the singleton may have been created by an older code
   // version (e.g. v2026.4.2) that did not include `activeTaskWaiters`.  After
@@ -82,6 +88,9 @@ function getQueueState() {
   // valid Set instead of `undefined`.
   if (!state.activeTaskWaiters) {
     state.activeTaskWaiters = new Set<ActiveTaskWaiter>();
+  }
+  if (state.defaultSessionLaneMaxConcurrent == null) {
+    state.defaultSessionLaneMaxConcurrent = 1;
   }
   return state;
 }
@@ -100,11 +109,15 @@ function getLaneState(lane: string): LaneState {
   if (existing) {
     return existing;
   }
+  // Session lanes (isolated per chat/conversation) use the configurable default;
+  // other lanes (main, subagent, cron) keep maxConcurrent=1.
+  const isSessionLane = lane.startsWith("session:");
+  const defaultMaxConcurrent = isSessionLane ? queueState.defaultSessionLaneMaxConcurrent : 1;
   const created: LaneState = {
     lane,
     queue: [],
     activeTaskIds: new Set(),
-    maxConcurrent: 1,
+    maxConcurrent: defaultMaxConcurrent,
     draining: false,
     generation: 0,
   };
@@ -237,6 +250,22 @@ export function setCommandLaneConcurrency(lane: string, maxConcurrent: number) {
   const state = getLaneState(cleaned);
   state.maxConcurrent = Math.max(1, Math.floor(maxConcurrent));
   drainLane(cleaned);
+}
+
+export function setSessionLaneConcurrency(configOrValue: OpenClawConfig | number): void {
+  const queueState = getQueueState();
+  if (typeof configOrValue === "number") {
+    queueState.defaultSessionLaneMaxConcurrent = Math.max(1, Math.floor(configOrValue));
+  } else {
+    queueState.defaultSessionLaneMaxConcurrent = resolveSessionLaneMaxConcurrent(configOrValue);
+  }
+  // Propagate to already-created session lanes so hot-reload takes effect immediately.
+  for (const [lane, laneState] of queueState.lanes) {
+    if (lane.startsWith("session:") && laneState.maxConcurrent !== queueState.defaultSessionLaneMaxConcurrent) {
+      laneState.maxConcurrent = queueState.defaultSessionLaneMaxConcurrent;
+      drainLane(lane);
+    }
+  }
 }
 
 export function enqueueCommandInLane<T>(
