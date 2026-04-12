@@ -712,7 +712,10 @@ export const dispatchTelegramMessage = async ({
             await reasoningLane.stream?.stop();
             reasoningStepState.resetForNextStep();
           }
-          const canSendAsIs = reply.hasMedia || reply.text.length > 0;
+          // Telegram delivery supports text/media in this path. Ignore payload.sticker
+          // and allow text fallback when both text and sticker are present.
+          const hasText = typeof payload.text === "string" && payload.text.length > 0;
+          const canSendAsIs = _hasMedia || hasText;
           if (!canSendAsIs) {
             if (info.kind === "final") {
               await flushBufferedFinalAnswer();
