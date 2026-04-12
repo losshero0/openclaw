@@ -1,11 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import "./server-context.chrome-test-harness.js";
 import {
+  PROFILE_WS_REACHABILITY_MAX_TIMEOUT_MS,
   PROFILE_ATTACH_RETRY_TIMEOUT_MS,
   PROFILE_HTTP_REACHABILITY_TIMEOUT_MS,
 } from "./cdp-timeouts.js";
 import * as chromeModule from "./chrome.js";
 import { createBrowserRouteContext } from "./server-context.js";
+import {
+  CDP_READY_AFTER_LAUNCH_MAX_TIMEOUT_MS,
+  CDP_READY_AFTER_LAUNCH_WINDOW_MS,
+} from "./server-context.constants.js";
 import { makeBrowserServerState, mockLaunchedChrome } from "./server-context.test-harness.js";
 
 function setupEnsureBrowserAvailableHarness() {
@@ -43,6 +48,15 @@ describe("browser server-context ensureBrowserAvailable", () => {
 
     expect(launchOpenClawChrome).toHaveBeenCalledTimes(1);
     expect(isChromeCdpReady).toHaveBeenCalled();
+    expect(isChromeCdpReady).toHaveBeenNthCalledWith(
+      1,
+      "http://127.0.0.1:18800",
+      CDP_READY_AFTER_LAUNCH_MAX_TIMEOUT_MS,
+      PROFILE_WS_REACHABILITY_MAX_TIMEOUT_MS,
+      {
+        allowPrivateNetwork: true,
+      },
+    );
     expect(stopOpenClawChrome).not.toHaveBeenCalled();
   });
 
@@ -54,7 +68,7 @@ describe("browser server-context ensureBrowserAvailable", () => {
 
     const promise = profile.ensureBrowserAvailable();
     const rejected = expect(promise).rejects.toThrow("not reachable after start");
-    await vi.advanceTimersByTimeAsync(8100);
+    await vi.advanceTimersByTimeAsync(CDP_READY_AFTER_LAUNCH_WINDOW_MS + 100);
     await rejected;
 
     expect(launchOpenClawChrome).toHaveBeenCalledTimes(1);
