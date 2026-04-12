@@ -2,23 +2,17 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createBackupArchive } from "../infra/backup-create.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../test-utils/temp-home.js";
-import * as backupShared from "./backup-shared.js";
-import { resolveBackupPlanFromPaths } from "./backup-shared.js";
+import {
+  backupVerifyCommandMock,
+  createBackupTestRuntime,
+  mockStateOnlyBackupPlan,
+  tarCreateMock,
+} from "./backup.test-support.js";
 
-const tarCreateMock = vi.hoisted(() => vi.fn());
-const backupVerifyCommandMock = vi.hoisted(() => vi.fn());
+const { backupCreateCommand } = await import("./backup.js");
 
-vi.mock("tar", () => ({
-  c: tarCreateMock,
-}));
-
-vi.mock("./backup-verify.js", () => ({
-  backupVerifyCommand: backupVerifyCommandMock,
-}));
-
-describe("createBackupArchive atomic archive write", () => {
+describe("backupCreateCommand atomic archive write", () => {
   let tempHome: TempHomeEnv;
 
   async function resetTempHome() {
@@ -54,35 +48,27 @@ describe("createBackupArchive atomic archive write", () => {
     await fs.writeFile(path.join(stateDir, "openclaw.json"), JSON.stringify({}), "utf8");
     await fs.writeFile(path.join(stateDir, "state.txt"), "state\n", "utf8");
 
+    const runtime = createBackupTestRuntime();
     const outputPath = path.join(archiveDir, params.outputName ?? "backup.tar.gz");
 
-    vi.spyOn(backupShared, "resolveBackupPlanFromDisk").mockResolvedValue(
-      await resolveBackupPlanFromPaths({
-        stateDir,
-        configPath: path.join(stateDir, "openclaw.json"),
-        oauthDir: path.join(stateDir, "credentials"),
-        includeWorkspace: false,
-        configInsideState: true,
-        oauthInsideState: true,
-        nowMs: 123,
-      }),
-    );
+    await mockStateOnlyBackupPlan(stateDir);
 
     return {
       archiveDir,
       outputPath,
+      runtime,
     };
   }
 
   it("does not leave a partial final archive behind when tar creation fails", async () => {
-    const { archiveDir, outputPath } = await prepareAtomicBackupScenario({
+    const { archiveDir, outputPath, runtime } = await prepareAtomicBackupScenario({
       archivePrefix: "openclaw-backup-failure-",
     });
     try {
       tarCreateMock.mockRejectedValueOnce(new Error("disk full"));
 
       await expect(
-        createBackupArchive({
+        backupCreateCommand(runtime, {
           output: outputPath,
         }),
       ).rejects.toThrow(/disk full/i);
@@ -96,7 +82,7 @@ describe("createBackupArchive atomic archive write", () => {
   });
 
   it("does not overwrite an archive created after readiness checks complete", async () => {
-    const { archiveDir, outputPath } = await prepareAtomicBackupScenario({
+    const { archiveDir, outputPath, runtime } = await prepareAtomicBackupScenario({
       archivePrefix: "openclaw-backup-race-",
     });
     const realLink = fs.link.bind(fs);
@@ -111,7 +97,7 @@ describe("createBackupArchive atomic archive write", () => {
       });
 
       await expect(
-        createBackupArchive({
+        backupCreateCommand(runtime, {
           output: outputPath,
         }),
       ).rejects.toThrow(/refusing to overwrite existing backup archive/i);
@@ -124,7 +110,7 @@ describe("createBackupArchive atomic archive write", () => {
   });
 
   it("falls back to exclusive copy when hard-link publication is unsupported", async () => {
-    const { archiveDir, outputPath } = await prepareAtomicBackupScenario({
+    const { archiveDir, outputPath, runtime } = await prepareAtomicBackupScenario({
       archivePrefix: "openclaw-backup-copy-fallback-",
     });
     const linkSpy = vi.spyOn(fs, "link");
@@ -136,7 +122,7 @@ describe("createBackupArchive atomic archive write", () => {
         Object.assign(new Error("hard links not supported"), { code: "EOPNOTSUPP" }),
       );
 
-      const result = await createBackupArchive({
+      const result = await backupCreateCommand(runtime, {
         output: outputPath,
       });
 
