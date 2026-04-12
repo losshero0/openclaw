@@ -26,6 +26,7 @@ import {
 
 type StepFunRegion = "cn" | "intl";
 type StepFunSurface = "standard" | "plan";
+const STEPFUN_PROVIDER_IDS = [STEPFUN_PROVIDER_ID, STEPFUN_PLAN_PROVIDER_ID] as const;
 
 function trimExplicitBaseUrl(ctx: ProviderCatalogContext, providerId: string): string | undefined {
   const explicitProvider = ctx.config.models?.providers?.[providerId];
@@ -65,6 +66,73 @@ function inferRegionFromProfileId(profileId: string | undefined): StepFunRegion 
   return undefined;
 }
 
+function resolvePairedProviderId(providerId: string): string {
+  return providerId === STEPFUN_PROVIDER_ID ? STEPFUN_PLAN_PROVIDER_ID : STEPFUN_PROVIDER_ID;
+}
+
+function inferOrderedRegionForProvider(
+  ctx: ProviderCatalogContext,
+  providerId: string,
+  currentProfileId?: string,
+): StepFunRegion | undefined {
+  const configuredOrder = ctx.config.auth?.order;
+  if (!configuredOrder || typeof configuredOrder !== "object") {
+    return undefined;
+  }
+
+  const matchingOrder = Object.entries(configuredOrder).find(
+    ([key]) => key.trim().toLowerCase() === providerId,
+  )?.[1];
+  if (!Array.isArray(matchingOrder)) {
+    return undefined;
+  }
+  const configuredProfiles = ctx.config.auth?.profiles;
+  const normalizedProviderId = providerId.trim().toLowerCase();
+
+  // applyAuthProfileConfig writes the latest selected profile first.
+  for (const profileId of matchingOrder) {
+    if (typeof profileId !== "string") {
+      continue;
+    }
+    const normalizedProfileId = profileId.trim();
+    if (!normalizedProfileId) {
+      continue;
+    }
+
+    const configuredProfile = configuredProfiles?.[normalizedProfileId];
+    const profileMatchesConfiguredProvider =
+      configuredProfile &&
+      typeof configuredProfile === "object" &&
+      typeof configuredProfile.provider === "string" &&
+      configuredProfile.provider.trim().toLowerCase() === normalizedProviderId;
+    const profileMatchesCurrent =
+      Boolean(currentProfileId) && normalizedProfileId === currentProfileId?.trim();
+
+    // Ignore stale auth.order entries that cannot be tied to this provider.
+    if (!profileMatchesConfiguredProvider && !profileMatchesCurrent) {
+      continue;
+    }
+
+    const region = inferRegionFromProfileId(normalizedProfileId);
+    if (region) {
+      return region;
+    }
+  }
+  return undefined;
+}
+
+function inferLatestConfiguredRegion(
+  ctx: ProviderCatalogContext,
+  providerId: string,
+  profileId: string | undefined,
+): StepFunRegion | undefined {
+  return (
+    inferOrderedRegionForProvider(ctx, providerId, profileId) ??
+    inferRegionFromProfileId(profileId) ??
+    inferOrderedRegionForProvider(ctx, resolvePairedProviderId(providerId))
+  );
+}
+
 function inferRegionFromEnv(env: NodeJS.ProcessEnv): StepFunRegion | undefined {
   // Shared env-only setup needs one stable fallback region.
   if (env.STEPFUN_API_KEY?.trim()) {
@@ -74,10 +142,13 @@ function inferRegionFromEnv(env: NodeJS.ProcessEnv): StepFunRegion | undefined {
 }
 
 function inferRegionFromExplicitBaseUrls(ctx: ProviderCatalogContext): StepFunRegion | undefined {
-  return (
-    inferRegionFromBaseUrl(trimExplicitBaseUrl(ctx, STEPFUN_PROVIDER_ID)) ??
-    inferRegionFromBaseUrl(trimExplicitBaseUrl(ctx, STEPFUN_PLAN_PROVIDER_ID))
-  );
+  for (const providerId of STEPFUN_PROVIDER_IDS) {
+    const region = inferRegionFromBaseUrl(trimExplicitBaseUrl(ctx, providerId));
+    if (region) {
+      return region;
+    }
+  }
+  return undefined;
 }
 
 function resolveDefaultBaseUrl(surface: StepFunSurface, region: StepFunRegion): string {
@@ -101,7 +172,7 @@ function resolveStepFunCatalog(
   const region =
     inferRegionFromBaseUrl(explicitBaseUrl) ??
     inferRegionFromExplicitBaseUrls(ctx) ??
-    inferRegionFromProfileId(auth.profileId) ??
+    inferLatestConfiguredRegion(ctx, params.providerId, auth.profileId) ??
     inferRegionFromEnv(ctx.env);
   // Keep discovery working for legacy/manual auth profiles that resolved a
   // key but do not encode region in the profile id.
@@ -153,7 +224,7 @@ function createStepFunApiKeyMethod(params: {
       choiceHint: params.choiceHint,
       groupId: "stepfun",
       groupLabel: "StepFun",
-      groupHint: "Standard / Step Plan (China / Global)",
+      groupHint: "Standard API / Step Plan (China / Global)",
     },
   });
 }
@@ -175,7 +246,7 @@ export default definePluginEntry({
           label: "StepFun Standard API key (China)",
           hint: "Endpoint: api.stepfun.com/v1",
           region: "cn",
-          promptMessage: "Enter StepFun API key for China endpoints",
+          promptMessage: "Enter StepFun API key for the China standard endpoint",
           defaultModel: STEPFUN_DEFAULT_MODEL_REF,
           choiceId: "stepfun-standard-api-key-cn",
           choiceLabel: "StepFun Standard API key (China)",
@@ -185,13 +256,13 @@ export default definePluginEntry({
         createStepFunApiKeyMethod({
           providerId: STEPFUN_PROVIDER_ID,
           methodId: "standard-api-key-intl",
-          label: "StepFun Standard API key (Global/Intl)",
+          label: "StepFun Standard API key (Global)",
           hint: "Endpoint: api.stepfun.ai/v1",
           region: "intl",
-          promptMessage: "Enter StepFun API key for global endpoints",
+          promptMessage: "Enter StepFun API key for the global standard endpoint",
           defaultModel: STEPFUN_DEFAULT_MODEL_REF,
           choiceId: "stepfun-standard-api-key-intl",
-          choiceLabel: "StepFun Standard API key (Global/Intl)",
+          choiceLabel: "StepFun Standard API key (Global)",
           choiceHint: "Endpoint: api.stepfun.ai/v1",
           applyConfig: applyStepFunStandardConfig,
         }),
@@ -218,7 +289,7 @@ export default definePluginEntry({
           label: "StepFun Step Plan API key (China)",
           hint: "Endpoint: api.stepfun.com/step_plan/v1",
           region: "cn",
-          promptMessage: "Enter StepFun API key for China endpoints",
+          promptMessage: "Enter StepFun API key for the China Step Plan endpoint",
           defaultModel: STEPFUN_PLAN_DEFAULT_MODEL_REF,
           choiceId: "stepfun-plan-api-key-cn",
           choiceLabel: "StepFun Step Plan API key (China)",
@@ -228,13 +299,13 @@ export default definePluginEntry({
         createStepFunApiKeyMethod({
           providerId: STEPFUN_PLAN_PROVIDER_ID,
           methodId: "plan-api-key-intl",
-          label: "StepFun Step Plan API key (Global/Intl)",
+          label: "StepFun Step Plan API key (Global)",
           hint: "Endpoint: api.stepfun.ai/step_plan/v1",
           region: "intl",
-          promptMessage: "Enter StepFun API key for global endpoints",
+          promptMessage: "Enter StepFun API key for the global Step Plan endpoint",
           defaultModel: STEPFUN_PLAN_DEFAULT_MODEL_REF,
           choiceId: "stepfun-plan-api-key-intl",
-          choiceLabel: "StepFun Step Plan API key (Global/Intl)",
+          choiceLabel: "StepFun Step Plan API key (Global)",
           choiceHint: "Endpoint: api.stepfun.ai/step_plan/v1",
           applyConfig: applyStepFunPlanConfig,
         }),
