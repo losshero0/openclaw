@@ -97,9 +97,27 @@ function appendUniqueSuffix(base: string, suffix: string): string {
   if (base.endsWith(suffix)) {
     return base;
   }
+
   const maxOverlap = Math.min(base.length, suffix.length);
+  const suffixFirstChar = suffix.charCodeAt(0);
+
   for (let overlap = maxOverlap; overlap > 0; overlap -= 1) {
-    if (base.slice(-overlap) === suffix.slice(0, overlap)) {
+    const baseOffset = base.length - overlap;
+    if (base.charCodeAt(baseOffset) !== suffixFirstChar) {
+      continue;
+    }
+    if (base.charCodeAt(base.length - 1) !== suffix.charCodeAt(overlap - 1)) {
+      continue;
+    }
+
+    let matches = true;
+    for (let i = 1; i < overlap - 1; i++) {
+      if (base.charCodeAt(baseOffset + i) !== suffix.charCodeAt(i)) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) {
       return base + suffix.slice(overlap);
     }
   }
@@ -110,8 +128,12 @@ function resolveMergedAssistantText(params: {
   previousText: string;
   nextText: string;
   nextDelta: string;
+  replace?: boolean;
 }) {
-  const { previousText, nextText, nextDelta } = params;
+  const { previousText, nextText, nextDelta, replace } = params;
+  if (replace) {
+    return typeof nextText === "string" ? nextText : "";
+  }
   if (nextText && previousText) {
     if (nextText.startsWith(previousText)) {
       return nextText;
@@ -686,6 +708,7 @@ export function createAgentEventHandler({
     seq: number,
     text: string,
     delta?: unknown,
+    replace?: boolean,
   ) => {
     const cleanedText = stripInlineDirectiveTagsForDisplay(text).text;
     const cleanedDelta =
@@ -695,8 +718,9 @@ export function createAgentEventHandler({
       previousText: previousRawText,
       nextText: cleanedText,
       nextDelta: cleanedDelta,
+      replace,
     });
-    if (!mergedRawText) {
+    if (mergedRawText === "" && !replace) {
       return;
     }
     chatRunState.rawBuffers.set(clientRunId, mergedRawText);
@@ -723,7 +747,8 @@ export function createAgentEventHandler({
     }
     const now = Date.now();
     const last = chatRunState.deltaSentAt.get(clientRunId) ?? 0;
-    if (now - last < 150) {
+    // Bypass throttle for explicit replacements or final flushes
+    if (!replace && now - last < 150) {
       return;
     }
     chatRunState.deltaSentAt.set(clientRunId, now);
@@ -980,7 +1005,16 @@ export function createAgentEventHandler({
         );
       }
       if (!isAborted && evt.stream === "assistant" && typeof evt.data?.text === "string") {
-        emitChatDelta(sessionKey, clientRunId, evt.runId, evt.seq, evt.data.text, evt.data.delta);
+        const replace = typeof evt.data.replace === "boolean" ? evt.data.replace : undefined;
+        emitChatDelta(
+          sessionKey,
+          clientRunId,
+          evt.runId,
+          evt.seq,
+          evt.data.text,
+          evt.data.delta,
+          replace,
+        );
       }
     }
 
