@@ -1198,10 +1198,11 @@ async function readActiveMemorySearchDebug(
 }
 
 function normalizeSearchDebug(value: unknown): ActiveMemorySearchDebug | undefined {
-  const debug = asRecord(value);
-  if (!debug) {
+  const debugRecord = asRecord(value);
+  if (!debugRecord) {
     return undefined;
   }
+  const debug = debugRecord as Record<string, unknown>;
   const normalized: ActiveMemorySearchDebug = {
     backend: normalizeOptionalString(debug.backend),
     configuredMode: normalizeOptionalString(debug.configuredMode),

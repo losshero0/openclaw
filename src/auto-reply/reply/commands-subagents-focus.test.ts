@@ -163,6 +163,7 @@ function buildCommandParams(params?: {
     cleaned: "",
     hasThinkDirective: false,
     hasVerboseDirective: false,
+    hasTraceDirective: false,
     hasFastDirective: false,
     hasReasoningDirective: false,
     hasElevatedDirective: false,

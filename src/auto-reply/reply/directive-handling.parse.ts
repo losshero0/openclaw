@@ -21,6 +21,7 @@ export type InlineDirectives = {
   hasVerboseDirective: boolean;
   verboseLevel?: VerboseLevel;
   rawVerboseLevel?: string;
+  hasTraceDirective: boolean;
   hasFastDirective: boolean;
   fastMode?: boolean;
   rawFastMode?: string;
@@ -158,6 +159,7 @@ export function parseInlineDirectives(
     hasVerboseDirective,
     verboseLevel,
     rawVerboseLevel,
+    hasTraceDirective: false,
     hasFastDirective,
     fastMode,
     rawFastMode,
