@@ -119,6 +119,10 @@ type ApiKeyInfo = ResolvedProviderAuth;
 
 const MAX_SAME_MODEL_IDLE_TIMEOUT_RETRIES = 1;
 
+function isCompactionStopReason(stopReason: unknown): stopReason is "compaction" {
+  return stopReason === "compaction";
+}
+
 /**
  * Best-effort backfill of sessionKey from sessionId when not explicitly provided.
  * The return value is normalized: whitespace-only inputs collapse to undefined, and
@@ -413,6 +417,7 @@ export async function runEmbeddedPiAgent(
 
       const MAX_TIMEOUT_COMPACTION_ATTEMPTS = 2;
       const MAX_OVERFLOW_COMPACTION_ATTEMPTS = 3;
+      const MAX_SERVER_COMPACTION_CONTINUE_ATTEMPTS = 1;
       const MAX_RUN_LOOP_ITERATIONS = resolveMaxRunRetryIterations(profileCandidates.length);
       let overflowCompactionAttempts = 0;
       let toolResultTruncationAttempted = false;
@@ -425,6 +430,7 @@ export async function runEmbeddedPiAgent(
       let runLoopIterations = 0;
       let overloadProfileRotations = 0;
       let planningOnlyRetryAttempts = 0;
+      let serverCompactionContinueAttempts = 0;
       let sameModelIdleTimeoutRetries = 0;
       let lastRetryFailoverReason: FailoverReason | null = null;
       let planningOnlyRetryInstruction: string | null = null;
@@ -1616,6 +1622,31 @@ export async function runEmbeddedPiAgent(
               `planning-only turn detected: runId=${params.runId} sessionId=${params.sessionId} ` +
                 `provider=${provider}/${modelId} contract=${executionContract} configured=${configuredExecutionContract} — retrying ` +
                 `${planningOnlyRetryAttempts}/${maxPlanningOnlyRetryAttempts} with act-now steer`,
+            );
+            continue;
+          }
+          const compactionOnlyStop =
+            isCompactionStopReason(attempt.lastAssistant?.stopReason) &&
+            !aborted &&
+            !timedOut &&
+            !attempt.clientToolCall &&
+            !attempt.yieldDetected &&
+            !attempt.didSendDeterministicApprovalPrompt &&
+            !attempt.didSendViaMessagingTool &&
+            !attempt.lastToolError &&
+            // Don't auto-retry compaction after side-effecting tool work —
+            // the retry would re-execute the turn and could duplicate
+            // mutations or message sends.
+            !attempt.replayMetadata.hadPotentialSideEffects &&
+            (payloadsWithToolMedia?.length ?? 0) === 0;
+          if (
+            compactionOnlyStop &&
+            serverCompactionContinueAttempts < MAX_SERVER_COMPACTION_CONTINUE_ATTEMPTS
+          ) {
+            serverCompactionContinueAttempts += 1;
+            log.info(
+              `server compaction pause detected: runId=${params.runId} sessionId=${params.sessionId} ` +
+                `provider=${provider}/${modelId} — retrying ${serverCompactionContinueAttempts}/${MAX_SERVER_COMPACTION_CONTINUE_ATTEMPTS}`,
             );
             continue;
           }

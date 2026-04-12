@@ -12,8 +12,14 @@ import {
 } from "@mariozechner/pi-ai";
 import { normalizeLowercaseStringOrEmpty } from "../shared/string-coerce.js";
 import {
+  ANTHROPIC_MIN_COMPACTION_TRIGGER_TOKENS,
+  applyAnthropicServerCompactionToParams,
   applyAnthropicPayloadPolicyToParams,
   resolveAnthropicPayloadPolicy,
+  resolveAnthropicRequiredBetaFeatures,
+  supportsAnthropicContextManagementTransport,
+  shouldEnableAnthropicServerCompaction,
+  type AnthropicServerCompactionConfig,
 } from "./anthropic-payload-policy.js";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./copilot-dynamic-headers.js";
 import { buildGuardedModelFetch } from "./provider-transport-fetch.js";
@@ -58,7 +64,12 @@ type AnthropicTransportModel = Model<"anthropic-messages"> & {
 };
 
 type AnthropicTransportOptions = AnthropicOptions &
-  Pick<SimpleStreamOptions, "reasoning" | "thinkingBudgets">;
+  Pick<SimpleStreamOptions, "reasoning" | "thinkingBudgets"> & {
+    anthropicServerCompaction?: boolean;
+    anthropicCompactThreshold?: number;
+    anthropicCompactPauseAfter?: boolean;
+    anthropicCompactInstructions?: string;
+  };
 
 type TransportContentBlock =
   | { type: "text"; text: string; index?: number }
@@ -76,7 +87,8 @@ type TransportContentBlock =
       arguments: unknown;
       partialJson?: string;
       index?: number;
-    };
+    }
+  | { type: "compaction"; content: string | null; index?: number };
 
 type MutableAssistantOutput = {
   role: "assistant";
@@ -269,7 +281,17 @@ function convertAnthropicMessages(
     }
     if (msg.role === "assistant") {
       const blocks: Array<Record<string, unknown>> = [];
-      for (const block of msg.content) {
+      const assistantContent = (
+        typeof msg.content === "string"
+          ? [{ type: "text" as const, text: msg.content }]
+          : msg.content
+      ) as Array<
+        | { type: "text"; text: string }
+        | { type: "thinking"; thinking: string; thinkingSignature?: string; redacted?: boolean }
+        | { type: "toolCall"; id: string; name: string; arguments: unknown }
+        | { type: "compaction"; content: string | null }
+      >;
+      for (const block of assistantContent) {
         if (block.type === "text") {
           if (block.text.trim().length > 0) {
             blocks.push({
@@ -310,6 +332,17 @@ function convertAnthropicMessages(
             id: block.id,
             name: isOAuthToken ? toClaudeCodeName(block.name) : block.name,
             input: coerceTransportToolCallArguments(block.arguments),
+          });
+          continue;
+        }
+        const maybeCompactionBlock = block as { type?: string; content?: string | null };
+        if (maybeCompactionBlock.type === "compaction") {
+          blocks.push({
+            type: "compaction",
+            content:
+              typeof maybeCompactionBlock.content === "string"
+                ? sanitizeTransportPayloadText(maybeCompactionBlock.content)
+                : null,
           });
         }
       }
@@ -374,6 +407,8 @@ function mapStopReason(reason: string | undefined): string {
   switch (reason) {
     case "end_turn":
       return "stop";
+    case "compaction":
+      return "compaction";
     case "max_tokens":
       return "length";
     case "tool_use":
@@ -390,6 +425,109 @@ function mapStopReason(reason: string | undefined): string {
   }
 }
 
+function hasCompactionBlocks(messages: Context["messages"]): boolean {
+  return messages.some(
+    (message) =>
+      message.role === "assistant" &&
+      Array.isArray(message.content) &&
+      message.content.some(
+        (block) =>
+          block && typeof block === "object" && (block as { type?: string }).type === "compaction",
+      ),
+  );
+}
+
+function stripCompactionBlocksForTransport(messages: Context["messages"]): Context["messages"] {
+  const filteredMessages: Context["messages"] = [];
+  for (const message of messages) {
+    if (message.role !== "assistant") {
+      filteredMessages.push(message);
+      continue;
+    }
+    if (!Array.isArray(message.content)) {
+      filteredMessages.push(message);
+      continue;
+    }
+    const filteredContent = message.content.filter(
+      (block) =>
+        !(block && typeof block === "object" && (block as { type?: string }).type === "compaction"),
+    );
+    if (filteredContent.length === 0) {
+      continue;
+    }
+    filteredMessages.push({
+      ...message,
+      content: filteredContent,
+    });
+  }
+  return filteredMessages;
+}
+
+function resolveAnthropicCompactionThreshold(
+  model: Pick<AnthropicTransportModel, "contextWindow">,
+  requested: number | undefined,
+): number {
+  if (typeof requested === "number" && Number.isFinite(requested) && requested > 0) {
+    return Math.max(ANTHROPIC_MIN_COMPACTION_TRIGGER_TOKENS, Math.floor(requested));
+  }
+  const contextWindow =
+    typeof model.contextWindow === "number" && Number.isFinite(model.contextWindow)
+      ? model.contextWindow
+      : undefined;
+  if (!contextWindow || contextWindow <= 0) {
+    return 150_000;
+  }
+  return Math.max(
+    ANTHROPIC_MIN_COMPACTION_TRIGGER_TOKENS,
+    Math.min(150_000, Math.floor(contextWindow * 0.75)),
+  );
+}
+
+function resolveAnthropicServerCompactionConfig(params: {
+  model: AnthropicTransportModel;
+  options: AnthropicTransportOptions | undefined;
+}): AnthropicServerCompactionConfig | undefined {
+  const enabled = shouldEnableAnthropicServerCompaction(
+    params.model.provider,
+    params.model.baseUrl,
+    params.options?.anthropicServerCompaction,
+  );
+  if (!enabled) {
+    return undefined;
+  }
+  return {
+    compactThreshold: resolveAnthropicCompactionThreshold(
+      params.model,
+      params.options?.anthropicCompactThreshold,
+    ),
+    pauseAfterCompaction: params.options?.anthropicCompactPauseAfter,
+    instructions: params.options?.anthropicCompactInstructions,
+  };
+}
+
+function applyAnthropicUsageSnapshot(
+  usageTarget: MutableAssistantOutput["usage"],
+  usage: Record<string, unknown> | undefined,
+): void {
+  if (!usage) {
+    return;
+  }
+  if (typeof usage.input_tokens === "number") {
+    usageTarget.input = usage.input_tokens;
+  }
+  if (typeof usage.output_tokens === "number") {
+    usageTarget.output = usage.output_tokens;
+  }
+  if (typeof usage.cache_read_input_tokens === "number") {
+    usageTarget.cacheRead = usage.cache_read_input_tokens;
+  }
+  if (typeof usage.cache_creation_input_tokens === "number") {
+    usageTarget.cacheWrite = usage.cache_creation_input_tokens;
+  }
+  usageTarget.totalTokens =
+    usageTarget.input + usageTarget.output + usageTarget.cacheRead + usageTarget.cacheWrite;
+}
+
 function createAnthropicTransportClient(params: {
   model: AnthropicTransportModel;
   context: Context;
@@ -397,11 +535,34 @@ function createAnthropicTransportClient(params: {
   options: AnthropicTransportOptions | undefined;
 }) {
   const { model, context, apiKey, options } = params;
+  const supportsCompactionTransport = supportsAnthropicContextManagementTransport(
+    model.provider,
+    model.baseUrl,
+  );
+  const transportMessages =
+    supportsCompactionTransport
+      ? context.messages
+      : stripCompactionBlocksForTransport(context.messages);
   const needsInterleavedBeta =
     (options?.interleavedThinking ?? true) && !supportsAdaptiveThinking(model.id);
+  const anthropicCompactionEnabled = shouldEnableAnthropicServerCompaction(
+    model.provider,
+    model.baseUrl,
+    options?.anthropicServerCompaction,
+  );
+  const betaFeatures = [
+    "fine-grained-tool-streaming-2025-05-14",
+    ...resolveAnthropicRequiredBetaFeatures({
+      enableServerCompaction: anthropicCompactionEnabled,
+      hasCompactionBlocks: supportsCompactionTransport && hasCompactionBlocks(transportMessages),
+    }),
+  ];
+  if (needsInterleavedBeta) {
+    betaFeatures.push("interleaved-thinking-2025-05-14");
+  }
   const fetch = buildGuardedModelFetch(model);
   if (model.provider === "github-copilot") {
-    const betaFeatures = needsInterleavedBeta ? ["interleaved-thinking-2025-05-14"] : [];
+    const copilotBetas = needsInterleavedBeta ? ["interleaved-thinking-2025-05-14"] : [];
     return {
       client: new Anthropic({
         apiKey: null,
@@ -412,12 +573,12 @@ function createAnthropicTransportClient(params: {
           {
             accept: "application/json",
             "anthropic-dangerous-direct-browser-access": "true",
-            ...(betaFeatures.length > 0 ? { "anthropic-beta": betaFeatures.join(",") } : {}),
+            ...(copilotBetas.length > 0 ? { "anthropic-beta": copilotBetas.join(",") } : {}),
           },
           model.headers,
           buildCopilotDynamicHeaders({
-            messages: context.messages,
-            hasImages: hasCopilotVisionInput(context.messages),
+            messages: transportMessages,
+            hasImages: hasCopilotVisionInput(transportMessages),
           }),
           options?.headers,
         ),
@@ -425,10 +586,6 @@ function createAnthropicTransportClient(params: {
       }),
       isOAuthToken: false,
     };
-  }
-  const betaFeatures = ["fine-grained-tool-streaming-2025-05-14"];
-  if (needsInterleavedBeta) {
-    betaFeatures.push("interleaved-thinking-2025-05-14");
   }
   if (isAnthropicOAuthToken(apiKey)) {
     return {
@@ -479,6 +636,7 @@ function buildAnthropicParams(
   isOAuthToken: boolean,
   options: AnthropicTransportOptions | undefined,
 ) {
+  const serverCompaction = resolveAnthropicServerCompactionConfig({ model, options });
   const payloadPolicy = resolveAnthropicPayloadPolicy({
     provider: model.provider,
     api: model.api,
@@ -487,9 +645,17 @@ function buildAnthropicParams(
     enableCacheControl: true,
   });
   const defaultMaxTokens = Math.min(model.maxTokens, 32_000);
+  const supportsCompactionTransport = supportsAnthropicContextManagementTransport(
+    model.provider,
+    model.baseUrl,
+  );
+  const transportMessages =
+    supportsCompactionTransport
+      ? context.messages
+      : stripCompactionBlocksForTransport(context.messages);
   const params: Record<string, unknown> = {
     model: model.id,
-    messages: convertAnthropicMessages(context.messages, model, isOAuthToken),
+    messages: convertAnthropicMessages(transportMessages, model, isOAuthToken),
     max_tokens: options?.maxTokens || defaultMaxTokens,
     stream: true,
   };
@@ -547,6 +713,7 @@ function buildAnthropicParams(
       typeof options.toolChoice === "string" ? { type: options.toolChoice } : options.toolChoice;
   }
   applyAnthropicPayloadPolicyToParams(params, payloadPolicy);
+  applyAnthropicServerCompactionToParams(params, serverCompaction);
   return params;
 }
 
@@ -571,6 +738,10 @@ function resolveAnthropicTransportOptions(
     toolChoice: options?.toolChoice,
     thinkingBudgets: options?.thinkingBudgets,
     reasoning: options?.reasoning,
+    anthropicServerCompaction: options?.anthropicServerCompaction,
+    anthropicCompactThreshold: options?.anthropicCompactThreshold,
+    anthropicCompactPauseAfter: options?.anthropicCompactPauseAfter,
+    anthropicCompactInstructions: options?.anthropicCompactInstructions,
   };
   if (!options?.reasoning) {
     resolved.thinkingEnabled = false;
@@ -637,21 +808,8 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
             const message = event.message as
               | { id?: string; usage?: Record<string, unknown> }
               | undefined;
-            const usage = message?.usage ?? {};
             output.responseId = typeof message?.id === "string" ? message.id : undefined;
-            output.usage.input = typeof usage.input_tokens === "number" ? usage.input_tokens : 0;
-            output.usage.output = typeof usage.output_tokens === "number" ? usage.output_tokens : 0;
-            output.usage.cacheRead =
-              typeof usage.cache_read_input_tokens === "number" ? usage.cache_read_input_tokens : 0;
-            output.usage.cacheWrite =
-              typeof usage.cache_creation_input_tokens === "number"
-                ? usage.cache_creation_input_tokens
-                : 0;
-            output.usage.totalTokens =
-              output.usage.input +
-              output.usage.output +
-              output.usage.cacheRead +
-              output.usage.cacheWrite;
+            applyAnthropicUsageSnapshot(output.usage, message?.usage);
             calculateCost(model, output.usage);
             continue;
           }
@@ -697,6 +855,15 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
                 contentIndex: output.content.length - 1,
                 partial: output as never,
               });
+              continue;
+            }
+            if (contentBlock?.type === "compaction") {
+              const block: TransportContentBlock = {
+                type: "compaction",
+                content: typeof contentBlock.content === "string" ? contentBlock.content : "",
+                index,
+              };
+              output.content.push(block);
               continue;
             }
             if (contentBlock?.type === "tool_use") {
@@ -778,6 +945,16 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
               typeof delta.signature === "string"
             ) {
               block.thinkingSignature = `${block.thinkingSignature ?? ""}${delta.signature}`;
+              continue;
+            }
+            if (block?.type === "compaction" && delta?.type === "compaction_delta") {
+              if (delta.content === null) {
+                block.content = null;
+                continue;
+              }
+              if (typeof delta.content === "string") {
+                block.content = `${block.content ?? ""}${delta.content}`;
+              }
             }
             continue;
           }
@@ -817,6 +994,10 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
                 toolCall: block as never,
                 partial: output as never,
               });
+              continue;
+            }
+            if (block.type === "compaction") {
+              continue;
             }
             continue;
           }
@@ -826,23 +1007,7 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
             if (delta?.stop_reason) {
               output.stopReason = mapStopReason(delta.stop_reason);
             }
-            if (typeof usage?.input_tokens === "number") {
-              output.usage.input = usage.input_tokens;
-            }
-            if (typeof usage?.output_tokens === "number") {
-              output.usage.output = usage.output_tokens;
-            }
-            if (typeof usage?.cache_read_input_tokens === "number") {
-              output.usage.cacheRead = usage.cache_read_input_tokens;
-            }
-            if (typeof usage?.cache_creation_input_tokens === "number") {
-              output.usage.cacheWrite = usage.cache_creation_input_tokens;
-            }
-            output.usage.totalTokens =
-              output.usage.input +
-              output.usage.output +
-              output.usage.cacheRead +
-              output.usage.cacheWrite;
+            applyAnthropicUsageSnapshot(output.usage, usage);
             calculateCost(model, output.usage);
           }
         }

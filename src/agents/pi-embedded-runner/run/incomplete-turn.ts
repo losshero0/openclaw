@@ -40,11 +40,19 @@ type RunLivenessAttempt = Pick<
   "lastAssistant" | "promptErrorSource" | "replayMetadata" | "timedOutDuringCompaction"
 >;
 
+function isCompactionStopReason(stopReason: unknown): stopReason is "compaction" {
+  return stopReason === "compaction";
+}
+
 export function isIncompleteTerminalAssistantTurn(params: {
   hasAssistantVisibleText: boolean;
   lastAssistant?: { stopReason?: string } | null;
 }): boolean {
-  return !params.hasAssistantVisibleText && params.lastAssistant?.stopReason === "toolUse";
+  return (
+    !params.hasAssistantVisibleText &&
+    (params.lastAssistant?.stopReason === "toolUse" ||
+      params.lastAssistant?.stopReason === "compaction")
+  );
 }
 
 const PLANNING_ONLY_PROMISE_RE =
@@ -148,6 +156,10 @@ export function resolveIncompleteTurnPayloadText(params: {
     return null;
   }
 
+  if (isCompactionStopReason(stopReason)) {
+    return "⚠️ Agent compacted the conversation before finishing the reply. Please try again if the response does not continue automatically.";
+  }
+
   return params.attempt.replayMetadata.hadPotentialSideEffects
     ? "⚠️ Agent couldn't generate a response. Note: some tool actions may have already been executed — please verify before retrying."
     : "⚠️ Agent couldn't generate a response. Please try again.";
@@ -172,6 +184,12 @@ export function resolveRunLivenessState(params: {
   attempt: RunLivenessAttempt;
   incompleteTurnText?: string | null;
 }): EmbeddedRunLivenessState {
+  if (
+    params.incompleteTurnText &&
+    isCompactionStopReason(params.attempt.lastAssistant?.stopReason)
+  ) {
+    return "paused";
+  }
   if (params.incompleteTurnText) {
     return "abandoned";
   }
