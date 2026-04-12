@@ -1,8 +1,19 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setConsoleSubsystemFilter } from "./console.js";
-import { resetLogger, setLoggerOverride } from "./logger.js";
+import { getChildLogger, resetLogger, setLoggerOverride } from "./logger.js";
 import { loggingState } from "./state.js";
 import { createSubsystemLogger } from "./subsystem.js";
+
+// Spy on getChildLogger so the date-roll regression suite can directly assert
+// that the closure inside createSubsystemLogger refreshes its cached child
+// logger by re-invoking getChildLogger after the parent logger is rebuilt.
+vi.mock("./logger.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./logger.js")>();
+  return {
+    ...actual,
+    getChildLogger: vi.fn(actual.getChildLogger),
+  };
+});
 
 function installConsoleMethodSpy(method: "warn" | "error") {
   const spy = vi.fn();
@@ -163,5 +174,52 @@ describe("createSubsystemLogger().isEnabled", () => {
     });
 
     expect(warn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("createSubsystemLogger file logger staleness (#62381)", () => {
+  const getChildLoggerMock = vi.mocked(getChildLogger);
+
+  beforeEach(() => {
+    getChildLoggerMock.mockClear();
+  });
+
+  it("refreshes child logger when parent logger is rebuilt (date roll)", () => {
+    setLoggerOverride({ level: "info", consoleLevel: "silent" });
+
+    const log = createSubsystemLogger("test/date-roll");
+
+    // First log call — populates the closure-cached file logger by invoking
+    // getChildLogger exactly once.
+    log.info("day 1 message");
+    expect(getChildLoggerMock).toHaveBeenCalledTimes(1);
+
+    getChildLoggerMock.mockClear();
+
+    // Simulate a date-roll rebuild: reset the parent logger so the next
+    // getLogger() call produces a brand-new instance and the closure's
+    // cachedParentRef no longer matches loggingState.cachedLogger.
+    resetLogger();
+    setLoggerOverride({ level: "info", consoleLevel: "silent" });
+
+    // Second log call — the closure must detect the parent change and
+    // refresh the cached child by calling getChildLogger again. This is
+    // the exact regression covered by the bug fix in #62381.
+    log.info("day 2 message");
+    expect(getChildLoggerMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("reuses cached child logger when parent has not changed", () => {
+    setLoggerOverride({ level: "info", consoleLevel: "silent" });
+
+    const log = createSubsystemLogger("test/stable");
+
+    // Two log calls without resetting the parent — the closure should
+    // call getChildLogger exactly once and reuse the cached child for
+    // subsequent log calls (no unnecessary sublogger rebuilds).
+    log.info("message 1");
+    log.info("message 2");
+
+    expect(getChildLoggerMock).toHaveBeenCalledTimes(1);
   });
 });
