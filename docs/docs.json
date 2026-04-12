@@ -193,6 +193,10 @@
       "destination": "/providers/qianfan"
     },
     {
+      "source": "/gmicloud",
+      "destination": "/providers/gmicloud"
+    },
+    {
       "source": "/mattermost",
       "destination": "/channels/mattermost"
     },
@@ -1258,6 +1262,7 @@
                   "providers/fireworks",
                   "providers/github-copilot",
                   "providers/glm",
+                  "providers/gmicloud",
                   "providers/google",
                   "providers/groq",
                   "providers/huggingface",
