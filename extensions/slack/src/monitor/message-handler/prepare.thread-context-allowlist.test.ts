@@ -1,8 +1,8 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import type { App } from "@slack/bolt";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-runtime";
+import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import type { SlackMessageEvent } from "../../types.js";
 
@@ -11,7 +11,9 @@ const [{ prepareSlackMessage }, helpers] = await Promise.all([
   import("./prepare.test-helpers.js"),
 ]);
 const { createInboundSlackTestContext, createSlackTestAccount } = helpers;
-let fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-slack-room-thread-context-"));
+let fixtureRoot = fs.mkdtempSync(
+  path.join(resolvePreferredOpenClawTmpDir(), "openclaw-slack-room-thread-context-"),
+);
 let caseId = 0;
 
 function makeTmpStorePath() {
