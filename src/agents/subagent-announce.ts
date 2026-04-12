@@ -1,4 +1,10 @@
-import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
+import {
+  isSilentReplyText,
+  SILENT_REPLY_TOKEN,
+  startsWithSilentToken,
+  stripLeadingSilentToken,
+  stripSilentToken,
+} from "../auto-reply/tokens.js";
 import { defaultRuntime } from "../runtime.js";
 import { isCronSessionKey } from "../sessions/session-key-utils.js";
 import { normalizeOptionalString } from "../shared/string-coerce.js";
@@ -125,6 +131,29 @@ function isWakeContinuationRun(runId: string): boolean {
     return false;
   }
   return stripWakeRunSuffixes(trimmed) !== trimmed;
+}
+
+/**
+ * Strip leading-glued and all trailing NO_REPLY tokens from text, then
+ * classify the result.  Returns the cleaned text, or `null` if the text
+ * is empty/exact-silent/announce-skip after stripping.
+ */
+function stripAndClassifyReply(text: string): string | null {
+  let result = text;
+  if (startsWithSilentToken(result, SILENT_REPLY_TOKEN)) {
+    result = stripLeadingSilentToken(result, SILENT_REPLY_TOKEN);
+  }
+  while (result.toLowerCase().includes(SILENT_REPLY_TOKEN.toLowerCase())) {
+    const stripped = stripSilentToken(result, SILENT_REPLY_TOKEN);
+    if (stripped === result) {
+      break;
+    }
+    result = stripped;
+  }
+  if (!result.trim() || isSilentReplyText(result, SILENT_REPLY_TOKEN) || isAnnounceSkip(result)) {
+    return null;
+  }
+  return result;
 }
 
 async function wakeSubagentRunAfterDescendants(params: {
@@ -383,11 +412,38 @@ export async function runSubagentAnnounceFlow(params: {
         }
       }
 
+      // Exact NO_REPLY / announce-skip — handle BEFORE any stripping so
+      // intentional exact replies (including whitespace-padded " NO_REPLY ")
+      // trigger the fallback/suppress path instead of being emptied first.
       if (isAnnounceSkip(reply) || isSilentReplyText(reply, SILENT_REPLY_TOKEN)) {
         if (fallbackReply && !fallbackIsSilent) {
-          reply = fallbackReply;
+          const cleaned = stripAndClassifyReply(fallbackReply);
+          if (cleaned === null) {
+            return true;
+          }
+          reply = cleaned;
         } else {
           return true;
+        }
+      } else if (reply) {
+        // Strip leading-glued tokens (e.g. "NO_REPLYhello") and trailing
+        // tokens (e.g. "Summary.\n\nNO_REPLY") from mixed-content replies
+        // only.  This branch is unreachable for exact-silent replies, so
+        // whitespace-padded " NO_REPLY " can never be emptied by the strip
+        // loop.
+        const cleaned = stripAndClassifyReply(reply);
+        if (cleaned === null) {
+          if (fallbackReply && !fallbackIsSilent) {
+            const cleanedFallback = stripAndClassifyReply(fallbackReply);
+            if (cleanedFallback === null) {
+              return true;
+            }
+            reply = cleanedFallback;
+          } else {
+            return true;
+          }
+        } else {
+          reply = cleaned;
         }
       }
     }

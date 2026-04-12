@@ -1,6 +1,12 @@
 import { countActiveDescendantRuns } from "../../agents/subagent-registry-read.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
-import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
+import {
+  isSilentReplyText,
+  SILENT_REPLY_TOKEN,
+  startsWithSilentToken,
+  stripLeadingSilentToken,
+  stripSilentToken,
+} from "../../auto-reply/tokens.js";
 import type { CliDeps } from "../../cli/outbound-send-deps.js";
 import {
   resolveAgentMainSessionKey,
@@ -11,6 +17,7 @@ import { sleepWithAbort } from "../../infra/backoff.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import type { OutboundDeliveryResult } from "../../infra/outbound/deliver.js";
 import { normalizeTargetForProvider } from "../../infra/outbound/target-normalization.js";
+import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import { logWarn, logError } from "../../logger.js";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -431,9 +438,38 @@ export async function dispatchCronDelivery(
             ? [{ text: synthesizedText }]
             : [];
       // Suppress NO_REPLY sentinel so it never leaks to external channels.
-      const payloadsForDelivery = rawPayloads.filter(
-        (p) => !isSilentReplyText(p.text, SILENT_REPLY_TOKEN),
-      );
+      // For exact-match silent text, clear it (preserve media/interactive);
+      // for mixed-content text, strip leading/embedded tokens.  Drop payloads
+      // only when no content remains (mirrors normalize-reply.ts logic).
+      const payloadsForDelivery = rawPayloads
+        .map((p) => {
+          if (!p.text) {
+            return p;
+          }
+          let text: string | undefined = p.text;
+          if (isSilentReplyText(text, SILENT_REPLY_TOKEN)) {
+            text = undefined;
+          } else {
+            if (startsWithSilentToken(text, SILENT_REPLY_TOKEN)) {
+              text = stripLeadingSilentToken(text, SILENT_REPLY_TOKEN);
+            }
+            // Strip all trailing sentinel occurrences (stripSilentToken
+            // removes one per call; loop until stable).  Use case-
+            // insensitive check to match isSilentReplyText() semantics.
+            while (text.toLowerCase().includes(SILENT_REPLY_TOKEN.toLowerCase())) {
+              const stripped = stripSilentToken(text, SILENT_REPLY_TOKEN);
+              if (stripped === text) {
+                break;
+              }
+              text = stripped;
+            }
+            if (!text.trim() || isSilentReplyText(text, SILENT_REPLY_TOKEN)) {
+              text = undefined;
+            }
+          }
+          return { ...p, text };
+        })
+        .filter((p) => hasReplyPayloadContent(p, { trimText: true }));
       if (payloadsForDelivery.length === 0) {
         return await finishSilentReplyDelivery();
       }
@@ -650,7 +686,19 @@ export async function dispatchCronDelivery(
         ...params.telemetry,
       });
     }
-    if (isSilentReplyText(synthesizedText, SILENT_REPLY_TOKEN)) {
+    // Strip leading/embedded NO_REPLY tokens before the exact-match check
+    // so glued tokens like "NO_REPLYhello" are cleaned up.
+    if (startsWithSilentToken(synthesizedText, SILENT_REPLY_TOKEN)) {
+      synthesizedText = stripLeadingSilentToken(synthesizedText, SILENT_REPLY_TOKEN);
+    }
+    while (synthesizedText.toLowerCase().includes(SILENT_REPLY_TOKEN.toLowerCase())) {
+      const stripped = stripSilentToken(synthesizedText, SILENT_REPLY_TOKEN);
+      if (stripped === synthesizedText) {
+        break;
+      }
+      synthesizedText = stripped;
+    }
+    if (!synthesizedText.trim() || isSilentReplyText(synthesizedText, SILENT_REPLY_TOKEN)) {
       return await finishSilentReplyDelivery();
     }
     if (params.isAborted()) {
