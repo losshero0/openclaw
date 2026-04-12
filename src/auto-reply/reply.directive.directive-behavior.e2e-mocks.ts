@@ -1,7 +1,16 @@
 import { vi, type Mock } from "vitest";
 
 export const runEmbeddedPiAgentMock: Mock = vi.fn();
-export const compactEmbeddedPiSessionMock: Mock = vi.fn();
+export const compactEmbeddedPiSessionMock: Mock = vi.fn().mockResolvedValue({
+  ok: true,
+  compacted: true,
+  result: {
+    summary: "summary",
+    firstKeptEntryId: "entry-1",
+    tokensBefore: 120,
+    tokensAfter: 80,
+  },
+});
 export const loadModelCatalogMock: Mock = vi.fn();
 export const resolveCommandSecretRefsViaGatewayMock: Mock = vi.fn();
 export const clearSessionAuthProfileOverrideMock: Mock = vi.fn();

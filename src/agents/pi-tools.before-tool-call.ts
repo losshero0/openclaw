@@ -7,6 +7,7 @@ import { PluginApprovalResolutions, type PluginApprovalResolution } from "../plu
 import { createLazyRuntimeSurface } from "../shared/lazy-runtime.js";
 import { isPlainObject } from "../utils.js";
 import { copyChannelAgentToolMeta } from "./channel-tools.js";
+import type { ToolPolicyPipelineAudit } from "./tool-policy-pipeline.js";
 import { normalizeToolName } from "./tool-policy.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { callGatewayTool } from "./tools/gateway.js";
@@ -18,6 +19,7 @@ export type HookContext = {
   sessionId?: string;
   runId?: string;
   loopDetection?: ToolLoopDetectionConfig;
+  toolPolicyAudit?: ToolPolicyPipelineAudit | (() => ToolPolicyPipelineAudit);
 };
 
 type HookOutcome = { blocked: true; reason: string } | { blocked: false; params: unknown };
@@ -93,6 +95,25 @@ function shouldEmitLoopWarning(state: SessionState, warningKey: string, count: n
     }
   }
   return true;
+}
+
+function formatToolPolicyAuditLog(params: {
+  toolName: string;
+  toolCallId?: string;
+  runId?: string;
+  audit: ToolPolicyPipelineAudit;
+}): string {
+  return [
+    "embedded run tool policy:",
+    params.runId ? `runId=${params.runId}` : undefined,
+    `tool=${params.toolName}`,
+    params.toolCallId ? `toolCallId=${params.toolCallId}` : undefined,
+    `decision=${params.audit.decision}`,
+    `matchedBy=${params.audit.matchedBy}`,
+    params.audit.rule ? `rule=${JSON.stringify(params.audit.rule)}` : undefined,
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 async function recordLoopOutcome(args: {
@@ -410,6 +431,21 @@ export function wrapToolWithBeforeToolCallHook(
         }
       }
       const normalizedToolName = normalizeToolName(toolName || "tool");
+      const toolPolicyAuditSource = ctx?.toolPolicyAudit;
+      const toolPolicyAudit =
+        typeof toolPolicyAuditSource === "function"
+          ? toolPolicyAuditSource()
+          : toolPolicyAuditSource;
+      if (toolPolicyAudit) {
+        log.debug(
+          formatToolPolicyAuditLog({
+            toolName: normalizedToolName,
+            toolCallId,
+            runId: ctx?.runId,
+            audit: toolPolicyAudit,
+          }),
+        );
+      }
       try {
         const result = await execute(toolCallId, outcome.params, signal, onUpdate);
         await recordLoopOutcome({
@@ -458,6 +494,7 @@ export const __testing = {
   buildAdjustedParamsKey,
   adjustedParamsByToolCallId,
   runBeforeToolCallHook,
+  formatToolPolicyAuditLog,
   mergeParamsWithApprovalOverrides,
   isPlainObject,
 };

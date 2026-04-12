@@ -8,6 +8,8 @@ import {
 import {
   applyToolPolicyPipeline,
   buildDefaultToolPolicyPipelineSteps,
+  explainToolPolicyPipelineDecision,
+  type ToolPolicyPipelineAudit,
 } from "../agents/tool-policy-pipeline.js";
 import {
   collectExplicitAllowlist,
@@ -93,27 +95,29 @@ export function resolveGatewayScopedTools(params: {
     ]),
   });
 
+  const policySteps = [
+    ...buildDefaultToolPolicyPipelineSteps({
+      profilePolicy: profilePolicyWithAlsoAllow,
+      profile,
+      profileUnavailableCoreWarningAllowlist: profilePolicy?.allow,
+      providerProfilePolicy: providerProfilePolicyWithAlsoAllow,
+      providerProfile,
+      providerProfileUnavailableCoreWarningAllowlist: providerProfilePolicy?.allow,
+      globalPolicy,
+      globalProviderPolicy,
+      agentPolicy,
+      agentProviderPolicy,
+      groupPolicy,
+      agentId,
+    }),
+    { policy: subagentPolicy, label: "subagent tools.allow" },
+  ];
+  const toolMeta = (tool: AnyAgentTool) => getPluginToolMeta(tool);
   const policyFiltered = applyToolPolicyPipeline({
     tools: allTools,
-    toolMeta: (tool: AnyAgentTool) => getPluginToolMeta(tool),
+    toolMeta,
     warn: logWarn,
-    steps: [
-      ...buildDefaultToolPolicyPipelineSteps({
-        profilePolicy: profilePolicyWithAlsoAllow,
-        profile,
-        profileUnavailableCoreWarningAllowlist: profilePolicy?.allow,
-        providerProfilePolicy: providerProfilePolicyWithAlsoAllow,
-        providerProfile,
-        providerProfileUnavailableCoreWarningAllowlist: providerProfilePolicy?.allow,
-        globalPolicy,
-        globalProviderPolicy,
-        agentPolicy,
-        agentProviderPolicy,
-        groupPolicy,
-        agentId,
-      }),
-      { policy: subagentPolicy, label: "subagent tools.allow" },
-    ],
+    steps: policySteps,
   });
 
   const surface = params.surface ?? "http";
@@ -130,6 +134,16 @@ export function resolveGatewayScopedTools(params: {
 
   return {
     agentId,
+    allTools,
+    policyFiltered,
+    getToolPolicyAudit: (toolName: string): ToolPolicyPipelineAudit =>
+      explainToolPolicyPipelineDecision({
+        toolName,
+        tools: allTools,
+        toolMeta,
+        steps: policySteps,
+      }),
+    gatewayDenySet,
     tools: policyFiltered.filter((tool) => !gatewayDenySet.has(tool.name)),
   };
 }

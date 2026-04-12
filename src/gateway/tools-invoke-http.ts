@@ -2,12 +2,14 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { runBeforeToolCallHook } from "../agents/pi-tools.before-tool-call.js";
 import { resolveToolLoopDetectionConfig } from "../agents/pi-tools.js";
 import { isKnownCoreToolId } from "../agents/tool-catalog.js";
+import { normalizeToolName } from "../agents/tool-policy-shared.js";
 import { applyOwnerOnlyToolPolicy } from "../agents/tool-policy.js";
 import { ToolInputError, type AnyAgentTool } from "../agents/tools/common.js";
 import { loadConfig } from "../config/config.js";
 import { resolveMainSessionKey } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logWarn } from "../logger.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { isTestDefaultMemorySlotDisabled } from "../plugins/config-state.js";
 import {
   normalizeOptionalLowercaseString,
@@ -33,6 +35,7 @@ import { resolveGatewayScopedTools } from "./tool-resolution.js";
 
 const DEFAULT_BODY_BYTES = 2 * 1024 * 1024;
 const MEMORY_TOOL_NAMES = new Set(["memory_search", "memory_get"]);
+const log = createSubsystemLogger("gateway/tools-invoke");
 
 type ToolsInvokeBody = {
   tool?: unknown;
@@ -238,23 +241,58 @@ export async function handleToolsInvokeHttpRequest(
   // with the correct owner context and channel-action gates (e.g. Matrix set-profile)
   // work correctly for both owner and non-owner callers.
   const senderIsOwner = resolveOpenAiCompatibleHttpSenderIsOwner(req, requestAuth);
-  const { agentId, tools } = resolveGatewayScopedTools({
-    cfg,
-    sessionKey,
-    messageProvider: messageChannel ?? undefined,
-    accountId,
-    agentTo,
-    agentThreadId,
-    allowGatewaySubagentBinding: true,
-    allowMediaInvokeCommands: true,
-    surface: "http",
-    disablePluginTools: isKnownCoreToolId(toolName),
-    senderIsOwner,
-  });
+  const { agentId, tools, allTools, policyFiltered, getToolPolicyAudit, gatewayDenySet } =
+    resolveGatewayScopedTools({
+      cfg,
+      sessionKey,
+      messageProvider: messageChannel ?? undefined,
+      accountId,
+      agentTo,
+      agentThreadId,
+      allowGatewaySubagentBinding: true,
+      allowMediaInvokeCommands: true,
+      surface: "http",
+      disablePluginTools: isKnownCoreToolId(toolName),
+      senderIsOwner,
+    });
   const gatewayFiltered = applyOwnerOnlyToolPolicy(tools, senderIsOwner);
+  const normalizedToolName = normalizeToolName(toolName);
+  const policyAudit = getToolPolicyAudit(toolName);
+
+  function emitToolPolicyAudit(params: {
+    decision: "allow" | "deny";
+    matchedBy: string;
+    rule?: string;
+  }) {
+    log.debug(
+      [
+        "tools-invoke policy:",
+        `sessionKey=${sessionKey}`,
+        `tool=${normalizedToolName}`,
+        `decision=${params.decision}`,
+        `matchedBy=${params.matchedBy}`,
+        params.rule ? `rule=${JSON.stringify(params.rule)}` : undefined,
+      ]
+        .filter(Boolean)
+        .join(" "),
+    );
+  }
 
   const tool = gatewayFiltered.find((t) => t.name === toolName);
   if (!tool) {
+    const wasKnownTool = allTools.some((candidate) => candidate.name === toolName);
+    const passedPolicy = policyFiltered.some((candidate) => candidate.name === toolName);
+    if (wasKnownTool && policyAudit?.decision === "deny") {
+      emitToolPolicyAudit(policyAudit);
+    } else if (passedPolicy && gatewayDenySet.has(toolName)) {
+      emitToolPolicyAudit({
+        decision: "deny",
+        matchedBy: cfg.gateway?.tools?.deny?.includes(toolName)
+          ? "gateway.tools.deny"
+          : "gateway.http.defaultDeny",
+        rule: toolName,
+      });
+    }
     sendJson(res, 404, {
       ok: false,
       error: { type: "not_found", message: `Tool not available: ${toolName}` },
@@ -263,6 +301,9 @@ export async function handleToolsInvokeHttpRequest(
   }
 
   try {
+    if (policyAudit) {
+      emitToolPolicyAudit(policyAudit);
+    }
     const gatewayTool: AnyAgentTool = tool;
     const toolCallId = `http-${Date.now()}`;
     const toolArgs = mergeActionIntoArgsIfSupported({
