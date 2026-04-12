@@ -213,13 +213,7 @@ function resolveThinkingLevel(level: ThinkingLevel, modelId: string): GoogleThin
   throw new Error("Unsupported thinking level");
 }
 
-function getDisabledThinkingConfig(modelId: string): Record<string, unknown> {
-  if (isGemini3ProModel(modelId)) {
-    return { thinkingLevel: "LOW" };
-  }
-  if (isGemini3FlashModel(modelId)) {
-    return { thinkingLevel: "MINIMAL" };
-  }
+function getDisabledThinkingConfig(_modelId: string): Record<string, unknown> {
   return { thinkingBudget: 0 };
 }
 
@@ -746,3 +740,4 @@ export function createGoogleGenerativeAiTransportStreamFn(): StreamFn {
     return eventStream as unknown as ReturnType<StreamFn>;
   };
 }
+
