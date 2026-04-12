@@ -22,6 +22,11 @@ const extensionRestartMetadataFiles = new Set(["openclaw.plugin.json", "package.
 
 const normalizePath = (filePath) => String(filePath ?? "").replaceAll("\\", "/");
 
+const hasDotPathSegment = (relativePath) =>
+  normalizePath(relativePath)
+    .split("/")
+    .some((segment) => segment.startsWith("."));
+
 const isIgnoredSourcePath = (relativePath) => {
   const normalizedPath = normalizePath(relativePath);
   return (
@@ -42,7 +47,8 @@ export const isBuildRelevantRunNodePath = (repoPath) => {
     return true;
   }
   if (normalizedPath.startsWith("src/")) {
-    return !isIgnoredSourcePath(normalizedPath.slice("src/".length));
+    const relativePath = normalizedPath.slice("src/".length);
+    return !hasDotPathSegment(relativePath) && !isIgnoredSourcePath(relativePath);
   }
   if (normalizedPath.startsWith(BUNDLED_PLUGIN_PATH_PREFIX)) {
     return isBuildRelevantSourcePath(normalizedPath.slice(BUNDLED_PLUGIN_PATH_PREFIX.length));
@@ -64,7 +70,8 @@ export const isRestartRelevantRunNodePath = (repoPath) => {
     return true;
   }
   if (normalizedPath.startsWith("src/")) {
-    return !isIgnoredSourcePath(normalizedPath.slice("src/".length));
+    const relativePath = normalizedPath.slice("src/".length);
+    return !hasDotPathSegment(relativePath) && !isIgnoredSourcePath(relativePath);
   }
   if (normalizedPath.startsWith(BUNDLED_PLUGIN_PATH_PREFIX)) {
     return isRestartRelevantExtensionPath(normalizedPath.slice(BUNDLED_PLUGIN_PATH_PREFIX.length));

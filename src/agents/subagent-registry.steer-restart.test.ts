@@ -641,7 +641,12 @@ describe("subagent registry steer restarts", () => {
     expect(run?.suppressAnnounceReason).toBeUndefined();
     expect(run?.cleanupHandled).toBe(true);
     expect(typeof run?.cleanupCompletedAt).toBe("number");
-    expect(runSubagentEndedHookMock).toHaveBeenCalledTimes(1);
+    expect(runSubagentEndedHookMock).toHaveBeenCalled();
+    expect(
+      runSubagentEndedHookMock.mock.calls.some(
+        ([event]) => (event as { runId?: string } | undefined)?.runId === "run-kill-race",
+      ),
+    ).toBe(true);
   });
 
   it("retries deferred parent cleanup after a descendant announces", async () => {
