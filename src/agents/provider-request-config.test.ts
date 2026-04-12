@@ -533,4 +533,82 @@ describe("provider request config", () => {
       "X-Custom": "1",
     });
   });
+
+  it("sets allowPrivateNetwork to true for custom (operator-configured) baseUrl endpoints", () => {
+    // Reproduces: STT/audio transcription blocked when provider is on a LAN IP.
+    // Private-network access is permitted only when the operator explicitly sets baseUrl
+    // to an address that resolves to endpointClass "custom" (unrecognized host, e.g.
+    // 192.168.x.x) or "local" (localhost). defaultBaseUrl-only callers are not affected.
+    const resolved = resolveProviderRequestPolicyConfig({
+      provider: "openai",
+      api: "openai-audio-transcriptions",
+      baseUrl: "http://192.168.30.208:5092/v1",
+      defaultBaseUrl: "https://api.openai.com/v1",
+      capability: "audio",
+      transport: "media-understanding",
+    });
+
+    expect(resolved.allowPrivateNetwork).toBe(true);
+    expect(resolved.policy.endpointClass).toBe("custom");
+  });
+
+  it("keeps allowPrivateNetwork false when only defaultBaseUrl is provided", () => {
+    // defaultBaseUrl represents a hard-coded provider default, not an operator override.
+    // It must not implicitly enable private-network access even if the host is not in
+    // the known-provider allowlist — api.deepgram.com resolves to endpointClass "custom",
+    // which proves that defaultBaseUrl-only callers stay default-deny regardless of class.
+    const resolved = resolveProviderRequestPolicyConfig({
+      provider: "openai",
+      api: "openai-audio-transcriptions",
+      defaultBaseUrl: "https://api.deepgram.com/v1",
+      capability: "audio",
+      transport: "media-understanding",
+    });
+
+    expect(resolved.allowPrivateNetwork).toBe(false);
+    // endpointClass is "custom" (unrecognized host), but allowPrivateNetwork stays false
+    // because only defaultBaseUrl was provided — no explicit operator baseUrl override.
+    expect(resolved.policy.endpointClass).toBe("custom");
+  });
+
+  it("keeps allowPrivateNetwork false for known public providers even with an explicit baseUrl", () => {
+    // Known public LLM providers (groq-native, mistral-public, etc.) keep default-deny
+    // even when the operator explicitly passes a baseUrl. Only "custom" and "local" classes
+    // permit private-network access (and only when baseUrl is explicitly set).
+    const resolved = resolveProviderRequestPolicyConfig({
+      provider: "openai",
+      api: "openai-audio-transcriptions",
+      baseUrl: "https://api.groq.com/openai/v1",
+      capability: "audio",
+      transport: "media-understanding",
+    });
+
+    expect(resolved.allowPrivateNetwork).toBe(false);
+    expect(resolved.policy.endpointClass).toBe("groq-native");
+  });
+
+  it("explicit allowPrivateNetwork param always wins over the policy-derived default", () => {
+    // Caller can still force allowPrivateNetwork: false even on a custom endpoint.
+    const resolvedFalse = resolveProviderRequestPolicyConfig({
+      provider: "openai",
+      api: "openai-audio-transcriptions",
+      baseUrl: "http://192.168.30.208:5092/v1",
+      defaultBaseUrl: "https://api.openai.com/v1",
+      capability: "audio",
+      transport: "media-understanding",
+      allowPrivateNetwork: false,
+    });
+    expect(resolvedFalse.allowPrivateNetwork).toBe(false);
+
+    // And caller can force allowPrivateNetwork: true even on a public endpoint.
+    const resolvedTrue = resolveProviderRequestPolicyConfig({
+      provider: "openai",
+      api: "openai-audio-transcriptions",
+      defaultBaseUrl: "https://api.openai.com/v1",
+      capability: "audio",
+      transport: "media-understanding",
+      allowPrivateNetwork: true,
+    });
+    expect(resolvedTrue.allowPrivateNetwork).toBe(true);
+  });
 });
