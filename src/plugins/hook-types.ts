@@ -70,6 +70,7 @@ export type PluginHookName =
   | "before_tool_call"
   | "after_tool_call"
   | "tool_result_persist"
+  | "tool_result_before_model"
   | "before_message_write"
   | "session_start"
   | "session_end"
@@ -101,6 +102,7 @@ export const PLUGIN_HOOK_NAMES = [
   "before_tool_call",
   "after_tool_call",
   "tool_result_persist",
+  "tool_result_before_model",
   "before_message_write",
   "session_start",
   "session_end",
@@ -341,12 +343,44 @@ export type PluginHookToolResultPersistContext = {
 export type PluginHookToolResultPersistEvent = {
   toolName?: string;
   toolCallId?: string;
+  /**
+   * The toolResult message about to be written to the session transcript.
+   * By default this is the canonical result after tool_result_before_model.
+   * Handlers may return a modified message (e.g. drop non-essential fields).
+   */
   message: AgentMessage;
   isSynthetic?: boolean;
 };
 
 export type PluginHookToolResultPersistResult = {
   message?: AgentMessage;
+};
+
+export type PluginHookToolResultBeforeModelContext = PluginHookToolResultPersistContext & {
+  sessionId?: string;
+  runId?: string;
+};
+
+export type PluginHookToolResultBeforeModelEvent = {
+  toolName?: string;
+  toolCallId?: string;
+  /**
+   * The successful raw toolResult message before same-turn continuation and
+   * before default transcript persistence.
+   *
+   * The hook composes AgentMessage values so multiple plugins can build on the
+   * current result. In v0, the embedded runtime projects replacements back into
+   * the active tool_result phase as content/details payload changes only; tool
+   * identity and error metadata stay with the original successful tool result.
+   * If a handler returns a fresh AgentMessage without its own `details`
+   * property, the original details are cleared. Spread `event.result` and
+   * override only the fields you want to change to preserve unrelated fields.
+   */
+  result: AgentMessage;
+};
+
+export type PluginHookToolResultBeforeModelResult = {
+  result?: AgentMessage;
 };
 
 export type PluginHookBeforeMessageWriteEvent = {
@@ -639,6 +673,10 @@ export type PluginHookHandlerMap = {
     event: PluginHookToolResultPersistEvent,
     ctx: PluginHookToolResultPersistContext,
   ) => PluginHookToolResultPersistResult | void;
+  tool_result_before_model: (
+    event: PluginHookToolResultBeforeModelEvent,
+    ctx: PluginHookToolResultBeforeModelContext,
+  ) => PluginHookToolResultBeforeModelResult | void;
   before_message_write: (
     event: PluginHookBeforeMessageWriteEvent,
     ctx: { agentId?: string; sessionKey?: string },
