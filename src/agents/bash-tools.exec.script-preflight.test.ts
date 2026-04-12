@@ -334,7 +334,7 @@ describeNonWin("exec script preflight", () => {
 
       let swapped = false;
       __setFsSafeTestHooksForTest({
-        afterPreOpenLstat: async (target) => {
+        afterPreOpenLstat: async (target: string) => {
           if (swapped || path.resolve(target) !== scriptRealPath) {
             return;
           }
@@ -367,7 +367,7 @@ describeNonWin("exec script preflight", () => {
 
       let swapped = false;
       __setFsSafeTestHooksForTest({
-        beforeOpen: async (target) => {
+        beforeOpen: async (target: string) => {
           if (swapped || path.resolve(target) !== scriptRealPath) {
             return;
           }
@@ -396,7 +396,7 @@ describeNonWin("exec script preflight", () => {
 
       const scriptOpenFlags: number[] = [];
       __setFsSafeTestHooksForTest({
-        beforeOpen: (target, flags) => {
+        beforeOpen: (target: string, flags: number) => {
           if (path.resolve(target) === scriptRealPath) {
             scriptOpenFlags.push(flags);
           }

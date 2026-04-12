@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Api, Model } from "@mariozechner/pi-ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { OpenClawConfig } from "../config/config.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { clearRuntimeAuthProfileStoreSnapshots, ensureAuthProfileStore } from "./auth-profiles.js";
 import {
@@ -11,6 +12,8 @@ import {
   resolveApiKeyForProvider,
   resolveEnvApiKey,
 } from "./model-auth.js";
+
+const asOpenClawConfig = (cfg: unknown) => cfg as OpenClawConfig;
 
 vi.mock("../plugins/provider-runtime.js", async () => {
   const actual = await vi.importActual<typeof import("../plugins/provider-runtime.js")>(
@@ -399,7 +402,7 @@ describe("getApiKeyForModel", () => {
       const resolved = await resolveApiKeyForProvider({
         provider: "ollama",
         store: { version: 1, profiles: {} },
-        cfg: {
+        cfg: asOpenClawConfig({
           models: {
             providers: {
               ollama: {
@@ -409,7 +412,7 @@ describe("getApiKeyForModel", () => {
               },
             },
           },
-        },
+        }),
       });
       expect(resolved.apiKey).toBe("ollama-local");
       expect(resolved.mode).toBe("api-key");
@@ -423,7 +426,7 @@ describe("getApiKeyForModel", () => {
         resolveApiKeyForProvider({
           provider: "ollama",
           store: { version: 1, profiles: {} },
-          cfg: {
+          cfg: asOpenClawConfig({
             models: {
               providers: {
                 ollama: {
@@ -433,7 +436,7 @@ describe("getApiKeyForModel", () => {
                 },
               },
             },
-          },
+          }),
         }),
       ).rejects.toThrow(/No API key found for provider "ollama"/);
     });
@@ -445,7 +448,7 @@ describe("getApiKeyForModel", () => {
       const resolved = await resolveApiKeyForProvider({
         provider: "ollama",
         store: { version: 1, profiles: {} },
-        cfg: {
+        cfg: asOpenClawConfig({
           models: {
             providers: {
               ollama: {
@@ -455,7 +458,7 @@ describe("getApiKeyForModel", () => {
               },
             },
           },
-        },
+        }),
       });
       expect(resolved.apiKey).toBe("env-ollama-key");
       expect(resolved.source).toContain("OLLAMA_API_KEY");
@@ -476,7 +479,7 @@ describe("getApiKeyForModel", () => {
             },
           },
         },
-        cfg: {
+        cfg: asOpenClawConfig({
           models: {
             providers: {
               ollama: {
@@ -487,7 +490,7 @@ describe("getApiKeyForModel", () => {
               },
             },
           },
-        },
+        }),
       });
       expect(resolved.apiKey).toBe("env-ollama-key");
       expect(resolved.source).toContain("OLLAMA_API_KEY");
@@ -509,7 +512,7 @@ describe("getApiKeyForModel", () => {
             },
           },
         },
-        cfg: {
+        cfg: asOpenClawConfig({
           models: {
             providers: {
               ollama: {
@@ -520,7 +523,7 @@ describe("getApiKeyForModel", () => {
               },
             },
           },
-        },
+        }),
       });
       expect(resolved.apiKey).toBe("config-ollama-key");
       expect(resolved.source).toBe("models.json");
@@ -542,7 +545,7 @@ describe("getApiKeyForModel", () => {
             },
           },
         },
-        cfg: {
+        cfg: asOpenClawConfig({
           models: {
             providers: {
               ollama: {
@@ -553,7 +556,7 @@ describe("getApiKeyForModel", () => {
               },
             },
           },
-        },
+        }),
       });
       expect(resolved.apiKey).toBe("ollama-local");
       expect(resolved.source).toBe("profile:ollama:default");
@@ -575,7 +578,7 @@ describe("getApiKeyForModel", () => {
             },
           },
         },
-        cfg: {
+        cfg: asOpenClawConfig({
           models: {
             providers: {
               ollama: {
@@ -586,7 +589,7 @@ describe("getApiKeyForModel", () => {
               },
             },
           },
-        },
+        }),
       });
       expect(resolved.apiKey).toBe("stored-ollama-key");
       expect(resolved.source).toBe("profile:ollama:default");
@@ -613,7 +616,7 @@ describe("getApiKeyForModel", () => {
             },
           },
         },
-        cfg: {
+        cfg: asOpenClawConfig({
           models: {
             providers: {
               ollama: {
@@ -624,7 +627,7 @@ describe("getApiKeyForModel", () => {
               },
             },
           },
-        },
+        }),
       });
       expect(resolved.apiKey).toBe("env-ollama-key");
       expect(resolved.source).toContain("OLLAMA_API_KEY");
