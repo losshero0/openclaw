@@ -770,7 +770,6 @@ export async function updateLastRoute(params: {
     const store = loadSessionStore(storePath);
     const resolved = resolveSessionStoreEntry({ store, sessionKey });
     const existing = resolved.existing;
-    const now = Date.now();
     const explicitContext = normalizeDeliveryContext(params.deliveryContext);
     const inlineContext = normalizeDeliveryContext({
       channel,
@@ -815,18 +814,20 @@ export async function updateLastRoute(params: {
           groupResolution: params.groupResolution,
         })
       : null;
+    // Omit updatedAt: route updates from inbound messages must not bump it;
+    // idle/daily session resets rely on updatedAt reflecting the last actual
+    // agent turn. For new sessions, resolveMergedUpdatedAt defaults to `now`.
     const basePatch: Partial<SessionEntry> = {
-      updatedAt: Math.max(existing?.updatedAt ?? 0, now),
       deliveryContext: normalized.deliveryContext,
       lastChannel: normalized.lastChannel,
       lastTo: normalized.lastTo,
       lastAccountId: normalized.lastAccountId,
       lastThreadId: normalized.lastThreadId,
     };
-    const next = mergeSessionEntry(
-      existing,
-      metaPatch ? { ...basePatch, ...metaPatch } : basePatch,
-    );
+    const patch = metaPatch ? { ...basePatch, ...metaPatch } : basePatch;
+    const next = existing
+      ? mergeSessionEntryPreserveActivity(existing, patch)
+      : mergeSessionEntry(existing, patch);
     return await persistResolvedSessionEntry({
       storePath,
       store,
