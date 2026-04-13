@@ -62,6 +62,7 @@ import {
   createReplyOperation,
   ReplyRunAlreadyActiveError,
   replyRunRegistry,
+  waitForReplyRunEndBySessionId,
   type ReplyOperation,
 } from "./reply-run-registry.js";
 import { createReplyToModeFilterForChannel, resolveReplyToMode } from "./reply-threading.js";
@@ -142,6 +143,8 @@ export async function runReplyAgent(params: {
   typingMode: TypingMode;
   resetTriggered?: boolean;
   replyOperation?: ReplyOperation;
+  /** True when the scheduling layer force-detached a stale run (timeout path). */
+  forceDetached?: boolean;
 }): Promise<ReplyPayload | ReplyPayload[] | undefined> {
   const {
     commandBody,
@@ -152,7 +155,7 @@ export async function runReplyAgent(params: {
     shouldFollowup,
     isActive,
     isRunActive,
-    isStreaming,
+    isStreaming: _isStreaming,
     opts,
     typing,
     sessionEntry,
@@ -171,6 +174,7 @@ export async function runReplyAgent(params: {
     typingMode,
     resetTriggered,
     replyOperation: providedReplyOperation,
+    forceDetached,
   } = params;
 
   let activeSessionEntry = sessionEntry;
@@ -213,7 +217,7 @@ export async function runReplyAgent(params: {
     }
   };
 
-  if (shouldSteer && isStreaming) {
+  if (shouldSteer && isActive) {
     const steerSessionId =
       (sessionKey ? replyRunRegistry.resolveSessionId(sessionKey) : undefined) ??
       followupRun.run.sessionId;
@@ -319,12 +323,35 @@ export async function runReplyAgent(params: {
       });
   } catch (error) {
     if (error instanceof ReplyRunAlreadyActiveError) {
-      typing.cleanup();
-      return {
-        text: "⚠️ Previous run is still shutting down. Please try again in a moment.",
-      };
+      // The previous run's ReplyOperation may still be clearing in its
+      // finally block after the embedded run handle was removed. Wait for
+      // the reply-op to clear (returns immediately if already idle) with a
+      // 500ms cap, then retry once.
+      await waitForReplyRunEndBySessionId(followupRun.run.sessionId, 500);
+      try {
+        replyOperation = createReplyOperation({
+          sessionId: followupRun.run.sessionId,
+          sessionKey: replySessionKey ?? "",
+          resetTriggered: resetTriggered === true,
+          upstreamAbortSignal: opts?.abortSignal,
+          // Only force-supersede when the scheduling layer actually
+          // force-detached a stale run (timeout path).  In the
+          // concurrent-replacement case (forceDetached=false), forcing
+          // would kill a legitimate newer run.
+          force: !!forceDetached,
+        });
+      } catch (retryError) {
+        if (retryError instanceof ReplyRunAlreadyActiveError) {
+          typing.cleanup();
+          return {
+            text: "⚠️ Previous run is still shutting down. Please try again in a moment.",
+          };
+        }
+        throw retryError;
+      }
+    } else {
+      throw error;
     }
-    throw error;
   }
   let runFollowupTurn = queuedRunFollowupTurn;
 
