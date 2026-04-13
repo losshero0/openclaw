@@ -11,7 +11,10 @@ export type AttemptContextEngine = ContextEngine;
 export type AttemptBootstrapContext = {
   bootstrapFiles: unknown[];
   contextFiles: unknown[];
+  bootstrapSignature?: string;
 };
+
+export type AttemptBootstrapSignatureMode = "lenient" | "strict";
 
 export async function resolveAttemptBootstrapContext<
   TContext extends AttemptBootstrapContext,
@@ -20,7 +23,19 @@ export async function resolveAttemptBootstrapContext<
   bootstrapContextMode?: string;
   bootstrapContextRunKind?: string;
   sessionFile: string;
-  hasCompletedBootstrapTurn: (sessionFile: string) => Promise<boolean>;
+  /**
+   * Effective bootstrap signature mode. Defaults to "strict" for compatibility
+   * with callers that have not been plumbed yet. When "lenient", a recorded
+   * completion marker is accepted even if it has no signature and the
+   * signature-only probe is skipped entirely.
+   */
+  signatureMode?: AttemptBootstrapSignatureMode;
+  resolveBootstrapSignatureForRun?: () => Promise<string | undefined>;
+  hasCompletedBootstrapTurn: (
+    sessionFile: string,
+    bootstrapSignature?: string,
+    options?: { signatureMode?: AttemptBootstrapSignatureMode },
+  ) => Promise<boolean>;
   resolveBootstrapContextForRun: () => Promise<TContext>;
 }): Promise<
   TContext & {
@@ -28,17 +43,45 @@ export async function resolveAttemptBootstrapContext<
     shouldRecordCompletedBootstrapTurn: boolean;
   }
 > {
-  const isContinuationTurn =
+  const signatureMode: AttemptBootstrapSignatureMode = params.signatureMode ?? "strict";
+  const shouldCheckContinuationTurn =
     params.contextInjectionMode === "continuation-skip" &&
-    params.bootstrapContextRunKind !== "heartbeat" &&
-    (await params.hasCompletedBootstrapTurn(params.sessionFile));
+    params.bootstrapContextRunKind !== "heartbeat";
+  let bootstrapSignature: string | undefined;
+  let isContinuationTurn = false;
+  if (shouldCheckContinuationTurn) {
+    const hasCompletedBootstrap = await params.hasCompletedBootstrapTurn(
+      params.sessionFile,
+      undefined,
+      { signatureMode },
+    );
+    if (hasCompletedBootstrap) {
+      if (signatureMode === "lenient") {
+        // Lenient mode skips signature recomputation entirely: the perf path
+        // short-circuits, and the continuation bytes stay byte-identical to
+        // pre-feature behavior.
+        isContinuationTurn = true;
+      } else {
+        bootstrapSignature = await params.resolveBootstrapSignatureForRun?.();
+        isContinuationTurn = bootstrapSignature
+          ? await params.hasCompletedBootstrapTurn(params.sessionFile, bootstrapSignature, {
+              signatureMode,
+            })
+          : true;
+      }
+    }
+  }
   const shouldRecordCompletedBootstrapTurn =
     !isContinuationTurn &&
     params.bootstrapContextMode !== "lightweight" &&
     params.bootstrapContextRunKind !== "heartbeat";
 
   const context = isContinuationTurn
-    ? ({ bootstrapFiles: [], contextFiles: [] } as unknown as TContext)
+    ? ({
+        bootstrapFiles: [],
+        contextFiles: [],
+        ...(bootstrapSignature ? { bootstrapSignature } : {}),
+      } as unknown as TContext)
     : await params.resolveBootstrapContextForRun();
 
   return {

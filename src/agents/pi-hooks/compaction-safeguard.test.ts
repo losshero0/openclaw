@@ -7,6 +7,12 @@ import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-age
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/config.js";
 import {
+  clearInternalHooks,
+  registerInternalHook,
+  type AgentBootstrapHookContext,
+} from "../../hooks/internal-hooks.js";
+import { resolveEffectiveHomeDir } from "../../infra/home-dir.js";
+import {
   clearCompactionProviders,
   registerCompactionProvider,
 } from "../../plugins/compaction-provider.js";
@@ -59,11 +65,13 @@ const {
 
 beforeEach(() => {
   __testing.setSummarizeInStagesForTest(mockSummarizeInStages);
+  clearInternalHooks();
 });
 
 afterEach(() => {
   __testing.setSummarizeInStagesForTest();
   clearCompactionProviders();
+  clearInternalHooks();
 });
 
 function stubSessionManager(): ExtensionContext["sessionManager"] {
@@ -2017,6 +2025,94 @@ async function expectWorkspaceSummaryEmptyForAgentsAlias(
 }
 
 describe("readWorkspaceContextForSummary", () => {
+  it("reads the configured subagent AGENTS source when runtime context targets a subagent", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-compaction-summary-"));
+    try {
+      fs.writeFileSync(path.join(root, "AGENTS.md"), "## Session Startup\nmain rules\n");
+      fs.writeFileSync(
+        path.join(root, "SUBAGENTS.md"),
+        "## Session Startup\nsubagent rules\n\n## Red Lines\nstay narrow\n",
+      );
+
+      const result = await readWorkspaceContextForSummary({
+        workspaceDir: root,
+        cfg: {
+          agents: {
+            defaults: {
+              subagents: {
+                agentsFile: "SUBAGENTS.md",
+              },
+            },
+          },
+        } as OpenClawConfig,
+        sessionKey: "agent:main:subagent:task-1",
+        modelProviderId: "openai",
+        modelId: "gpt-5.4",
+      });
+
+      expect(result).toContain("subagent rules");
+      expect(result).toContain("stay narrow");
+      expect(result).not.toContain("main rules");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("uses hook-adjusted AGENTS sources for safeguard workspace summaries", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-compaction-summary-"));
+    try {
+      fs.writeFileSync(path.join(root, "AGENTS.md"), "## Session Startup\nmain rules\n");
+      fs.writeFileSync(
+        path.join(root, "AGENTS.hook.md"),
+        "## Session Startup\nhook rules\n\n## Red Lines\nfollow hook rules\n",
+      );
+      registerInternalHook("agent:bootstrap", (event) => {
+        const context = event.context as AgentBootstrapHookContext;
+        context.bootstrapFiles = context.bootstrapFiles.map((file) =>
+          file.name === "AGENTS.md"
+            ? {
+                ...file,
+                path: path.join(context.workspaceDir, "AGENTS.hook.md"),
+                content: fs.readFileSync(path.join(context.workspaceDir, "AGENTS.hook.md"), "utf8"),
+                missing: false,
+              }
+            : file,
+        );
+      });
+
+      const result = await readWorkspaceContextForSummary({
+        workspaceDir: root,
+      });
+
+      expect(result).toContain("hook rules");
+      expect(result).toContain("follow hook rules");
+      expect(result).not.toContain("main rules");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("normalizes tilde workspace roots before reading summary context", async () => {
+    const homeDir = resolveEffectiveHomeDir();
+    expect(homeDir).toBeTruthy();
+    if (!homeDir) {
+      return;
+    }
+    const root = fs.mkdtempSync(path.join(homeDir, "openclaw-compaction-summary-home-"));
+    try {
+      fs.writeFileSync(path.join(root, "AGENTS.md"), "## Session Startup\nRead home AGENTS.md\n");
+      const tildeWorkspace = `~/${path.relative(homeDir, root)}`;
+
+      const result = await readWorkspaceContextForSummary({
+        workspaceDir: tildeWorkspace,
+      });
+
+      expect(result).toContain("Read home AGENTS.md");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it.runIf(process.platform !== "win32")(
     "returns empty when AGENTS.md is a symlink escape",
     async () => {

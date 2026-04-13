@@ -14,6 +14,19 @@ import type { MemorySearchConfig } from "./types.tools.js";
 export type AgentContextInjection = "always" | "continuation-skip";
 export type EmbeddedPiExecutionContract = "default" | "strict-agentic";
 
+export type AgentBootstrapFileOverridesConfig = {
+  /**
+   * Workspace-relative or absolute file path (within the workspace root)
+   * injected in place of AGENTS.md for this run role.
+   */
+  agentsFile?: string;
+  /**
+   * Exact model-specific AGENTS file overrides keyed by canonical
+   * provider/model refs (for example "openai/gpt-5.4").
+   */
+  agentsFilesByModel?: Record<string, string>;
+};
+
 export type AgentModelEntryConfig = {
   alias?: string;
   /** Provider-specific API parameters (e.g., GLM-4.7 thinking mode). */
@@ -194,6 +207,30 @@ export type AgentDefaultsConfig = {
    *   transcript already contains a completed assistant turn
    */
   contextInjection?: AgentContextInjection;
+  /**
+   * Controls how the effective AGENTS bootstrap source is recorded in
+   * transcripts and compared on continuation-skip turns:
+   * - lenient: do not compare bootstrap signatures; markers without a
+   *   signature are accepted. Preserves behavior from before model-aware
+   *   AGENTS selection was added.
+   * - strict: always record and compare a workspace-relative bootstrap
+   *   signature. A mismatch (including a missing signature on an existing
+   *   marker) forces bootstrap re-injection on the next continuation turn.
+   * - auto (default): behave as "strict" if any agentsFile or
+   *   agentsFilesByModel key is set anywhere in the resolved agents config;
+   *   otherwise behave as "lenient".
+   */
+  bootstrapSignatureMode?: "lenient" | "strict" | "auto";
+  /**
+   * Workspace-relative or absolute file path (within the workspace root)
+   * injected in place of AGENTS.md for main/default runs.
+   */
+  agentsFile?: string;
+  /**
+   * Exact model-specific AGENTS file overrides for main/default runs keyed by
+   * canonical provider/model refs (for example "openai/gpt-5.4").
+   */
+  agentsFilesByModel?: Record<string, string>;
   /** Max chars for injected bootstrap files before truncation (default: 20000). */
   bootstrapMaxChars?: number;
   /** Max total chars across all injected bootstrap files (default: 150000). */
@@ -356,6 +393,16 @@ export type AgentDefaultsConfig = {
     archiveAfterMinutes?: number;
     /** Default model selection for spawned sub-agents (string or {primary,fallbacks}). */
     model?: AgentModelConfig;
+    /**
+     * Workspace-relative or absolute file path (within the workspace root)
+     * injected in place of AGENTS.md for sub-agent runs.
+     */
+    agentsFile?: string;
+    /**
+     * Exact model-specific AGENTS file overrides for sub-agent runs keyed by
+     * canonical provider/model refs (for example "openai/gpt-5.4").
+     */
+    agentsFilesByModel?: Record<string, string>;
     /** Default thinking level for spawned sub-agents (e.g. "off", "low", "medium", "high"). */
     thinking?: string;
     /** Default run timeout in seconds for spawned sub-agents (0 = no timeout). */

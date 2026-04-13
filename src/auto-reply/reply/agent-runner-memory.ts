@@ -209,6 +209,14 @@ async function appendPostCompactionRefreshPrompt(params: {
   const refreshPrompt = await readPostCompactionContext(
     params.followupRun.run.workspaceDir,
     params.cfg,
+    undefined,
+    {
+      sessionKey: params.followupRun.run.sessionKey,
+      sessionId: params.followupRun.run.sessionId,
+      agentId: params.followupRun.run.agentId,
+      modelProviderId: params.followupRun.run.provider,
+      modelId: params.followupRun.run.model,
+    },
   );
   if (!refreshPrompt) {
     return;
@@ -454,6 +462,7 @@ export async function runPreflightCompactionIfNeeded(params: {
   const result = await memoryDeps.compactEmbeddedPiSession({
     sessionId: entry.sessionId,
     sessionKey: params.sessionKey,
+    agentId: params.followupRun.run.agentId,
     allowGatewaySubagentBinding: true,
     messageChannel: params.followupRun.run.messageProvider,
     groupId: entry.groupId ?? params.followupRun.run.groupId,

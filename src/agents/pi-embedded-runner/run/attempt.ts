@@ -50,7 +50,8 @@ import {
   FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE,
   hasCompletedBootstrapTurn,
   makeBootstrapWarn,
-  resolveBootstrapContextForRun,
+  resolveBootstrapFilesWithSignatureForRun,
+  resolveBootstrapSignatureMode,
   resolveContextInjectionMode,
 } from "../../bootstrap-files.js";
 import { createCacheTrace } from "../../cache-trace.js";
@@ -77,6 +78,7 @@ import {
   materializeBundleMcpToolsForRun,
 } from "../../pi-bundle-mcp-tools.js";
 import {
+  buildBootstrapContextFiles,
   downgradeOpenAIFunctionCallReasoningPairs,
   isCloudCodeAssistFormatError,
   resolveBootstrapMaxChars,
@@ -414,26 +416,63 @@ export async function runEmbeddedAttempt(
 
     const sessionLabel = params.sessionKey ?? params.sessionId;
     const contextInjectionMode = resolveContextInjectionMode(params.config);
+    const bootstrapWarn = makeBootstrapWarn({
+      sessionLabel,
+      warn: (message) => log.warn(message),
+    });
+    let bootstrapFilesPromise:
+      | Promise<Awaited<ReturnType<typeof resolveBootstrapFilesWithSignatureForRun>>>
+      | undefined;
+    let bootstrapContextPromise:
+      | Promise<{
+          bootstrapFiles: Awaited<
+            ReturnType<typeof resolveBootstrapFilesWithSignatureForRun>
+          >["bootstrapFiles"];
+          contextFiles: Awaited<ReturnType<typeof buildBootstrapContextFiles>>;
+          bootstrapSignature: string;
+        }>
+      | undefined;
+    const resolveAttemptBootstrapFiles = () =>
+      (bootstrapFilesPromise ??= resolveBootstrapFilesWithSignatureForRun({
+        workspaceDir: effectiveWorkspace,
+        config: params.config,
+        sessionKey: params.sessionKey,
+        sessionId: params.sessionId,
+        agentId: params.agentId,
+        modelProviderId: params.model.provider,
+        modelId: params.model.id,
+        warn: bootstrapWarn,
+        contextMode: params.bootstrapContextMode,
+        runKind: params.bootstrapContextRunKind,
+      }));
+    const resolveAttemptBootstrapContextValue = () =>
+      (bootstrapContextPromise ??= resolveAttemptBootstrapFiles().then(
+        ({ bootstrapFiles, bootstrapSignature }) => ({
+          bootstrapFiles,
+          contextFiles: buildBootstrapContextFiles(bootstrapFiles, {
+            maxChars: resolveBootstrapMaxChars(params.config),
+            totalMaxChars: resolveBootstrapTotalMaxChars(params.config),
+            warn: bootstrapWarn,
+          }),
+          bootstrapSignature,
+        }),
+      ));
+    const signatureMode = resolveBootstrapSignatureMode(params.config);
     const {
       bootstrapFiles: hookAdjustedBootstrapFiles,
       contextFiles,
+      bootstrapSignature,
       shouldRecordCompletedBootstrapTurn,
     } = await resolveAttemptBootstrapContext({
       contextInjectionMode,
       bootstrapContextMode: params.bootstrapContextMode,
       bootstrapContextRunKind: params.bootstrapContextRunKind,
       sessionFile: params.sessionFile,
+      signatureMode,
+      resolveBootstrapSignatureForRun: async () =>
+        (await resolveAttemptBootstrapFiles()).bootstrapSignature,
       hasCompletedBootstrapTurn,
-      resolveBootstrapContextForRun: async () =>
-        await resolveBootstrapContextForRun({
-          workspaceDir: effectiveWorkspace,
-          config: params.config,
-          sessionKey: params.sessionKey,
-          sessionId: params.sessionId,
-          warn: makeBootstrapWarn({ sessionLabel, warn: (message) => log.warn(message) }),
-          contextMode: params.bootstrapContextMode,
-          runKind: params.bootstrapContextRunKind,
-        }),
+      resolveBootstrapContextForRun: resolveAttemptBootstrapContextValue,
     });
     const bootstrapMaxChars = resolveBootstrapMaxChars(params.config);
     const bootstrapTotalMaxChars = resolveBootstrapTotalMaxChars(params.config);
@@ -913,6 +952,10 @@ export async function runEmbeddedAttempt(
         provider: params.provider,
         modelId: params.modelId,
         model: params.model,
+        workspaceDir: effectiveWorkspace,
+        sessionKey: params.sessionKey,
+        sessionId: params.sessionId,
+        agentId: params.agentId,
       });
       // Only create an explicit resource loader when there are extension factories
       // to register; otherwise let createAgentSession use its built-in default.
@@ -2200,11 +2243,25 @@ export async function runEmbeddedAttempt(
           })
         ) {
           try {
-            sessionManager.appendCustomEntry(FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE, {
+            // Omit `bootstrapSignature` from the recorded marker when the
+            // resolved mode is lenient so the custom record stays
+            // byte-identical to pre-model-aware-AGENTS behavior. Prompt-cache
+            // stability depends on this: rewriting old markers on every turn
+            // would invalidate the cached prefix.
+            const recordData: {
+              timestamp: number;
+              runId?: string;
+              sessionId: string;
+              bootstrapSignature?: string;
+            } = {
               timestamp: Date.now(),
               runId: params.runId,
               sessionId: params.sessionId,
-            });
+            };
+            if (signatureMode === "strict") {
+              recordData.bootstrapSignature = bootstrapSignature;
+            }
+            sessionManager.appendCustomEntry(FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE, recordData);
           } catch (entryErr) {
             log.warn(`failed to persist bootstrap completion entry: ${String(entryErr)}`);
           }

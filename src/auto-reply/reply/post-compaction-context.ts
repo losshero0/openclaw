@@ -1,10 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
+import { resolveBootstrapFilesWithSignatureForRun } from "../../agents/bootstrap-files.js";
 import { resolveCronStyleNow } from "../../agents/current-time.js";
 import { resolveUserTimezone } from "../../agents/date-time.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { openBoundaryFile } from "../../infra/boundary-file-read.js";
 import { normalizeLowercaseStringOrEmpty } from "../../shared/string-coerce.js";
+import { resolveUserPath } from "../../utils.js";
 
 const MAX_CONTEXT_CHARS = 3000;
 const DEFAULT_POST_COMPACTION_SECTIONS = ["Session Startup", "Red Lines"];
@@ -56,8 +58,8 @@ function formatDateStamp(nowMs: number, timezone: string): string {
 }
 
 /**
- * Read critical sections from workspace AGENTS.md for post-compaction injection.
- * Returns formatted system event text, or null if no AGENTS.md or no relevant sections.
+ * Read critical sections from the effective AGENTS source for post-compaction injection.
+ * Returns formatted system event text, or null if no effective AGENTS source or no relevant sections.
  * Substitutes YYYY-MM-DD placeholders with the real date so agents read the correct
  * daily memory files instead of guessing based on training cutoff.
  */
@@ -65,27 +67,57 @@ export async function readPostCompactionContext(
   workspaceDir: string,
   cfg?: OpenClawConfig,
   nowMs?: number,
+  runContext?: {
+    sessionKey?: string;
+    sessionId?: string;
+    agentId?: string;
+    modelProviderId?: string;
+    modelId?: string;
+  },
 ): Promise<string | null> {
-  const agentsPath = path.join(workspaceDir, "AGENTS.md");
+  const resolvedWorkspaceDir = resolveUserPath(workspaceDir);
+  const { bootstrapFiles } = await resolveBootstrapFilesWithSignatureForRun({
+    workspaceDir: resolvedWorkspaceDir,
+    config: cfg,
+    sessionKey: runContext?.sessionKey,
+    sessionId: runContext?.sessionId,
+    agentId: runContext?.agentId,
+    modelProviderId: runContext?.modelProviderId,
+    modelId: runContext?.modelId,
+  });
+  const bootstrapFile = bootstrapFiles.find((file) => file.name === "AGENTS.md");
+  if (!bootstrapFile) {
+    return null;
+  }
+  const agentsPath = bootstrapFile.path;
+  const agentsLabel = path.basename(agentsPath) || "AGENTS.md";
+  const cachedContent = bootstrapFile.content;
 
   try {
-    const opened = await openBoundaryFile({
-      absolutePath: agentsPath,
-      rootPath: workspaceDir,
-      boundaryLabel: "workspace root",
-    });
-    if (!opened.ok) {
+    const content =
+      cachedContent ??
+      (await (async () => {
+        const opened = await openBoundaryFile({
+          absolutePath: agentsPath,
+          rootPath: resolvedWorkspaceDir,
+          boundaryLabel: "workspace root",
+        });
+        if (!opened.ok) {
+          return null;
+        }
+        return (() => {
+          try {
+            return fs.readFileSync(opened.fd, "utf-8");
+          } finally {
+            fs.closeSync(opened.fd);
+          }
+        })();
+      })());
+    if (content === null) {
       return null;
     }
-    const content = (() => {
-      try {
-        return fs.readFileSync(opened.fd, "utf-8");
-      } finally {
-        fs.closeSync(opened.fd);
-      }
-    })();
 
-    // Extract configured sections from AGENTS.md (default: Session Startup + Red Lines).
+    // Extract configured sections from the effective AGENTS source (default: Session Startup + Red Lines).
     // An explicit empty array disables post-compaction context injection entirely.
     const configuredSections = cfg?.agents?.defaults?.compaction?.postCompactionSections;
     const sectionNames = Array.isArray(configuredSections)
@@ -101,7 +133,7 @@ export async function readPostCompactionContext(
 
     // Fall back to legacy section names ("Every Session" / "Safety") when using
     // defaults and the current headings aren't found — preserves compatibility
-    // with older AGENTS.md templates. The fallback also applies when the user
+    // with older AGENTS templates. The fallback also applies when the user
     // explicitly configures the default pair, so that pinning the documented
     // defaults never silently changes behavior vs. leaving the field unset.
     const isDefaultSections =
@@ -142,8 +174,8 @@ export async function readPostCompactionContext(
         `Re-read the sections injected below (${displayNames.join(", ")}) and follow your configured startup procedure before responding to the user.`;
 
     const sectionLabel = isDefaultSections
-      ? "Critical rules from AGENTS.md:"
-      : `Injected sections from AGENTS.md (${displayNames.join(", ")}):`;
+      ? `Critical rules from ${agentsLabel}:`
+      : `Injected sections from ${agentsLabel} (${displayNames.join(", ")}):`;
 
     return (
       "[Post-compaction context refresh]\n\n" +

@@ -14,6 +14,7 @@ import {
   DEFAULT_USER_FILENAME,
   ensureAgentWorkspace,
   filterBootstrapFilesForSession,
+  loadWorkspaceBootstrapFileFromPath,
   loadWorkspaceBootstrapFiles,
   resolveDefaultAgentWorkspaceDir,
   type WorkspaceBootstrapFile,
@@ -222,6 +223,29 @@ describe("loadWorkspaceBootstrapFiles", () => {
     expectSingleMemoryEntry(files, "alt");
   });
 
+  it("loads bootstrap files correctly when the workspace dir is relative", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-workspace-relative-"));
+    try {
+      const workspaceDir = path.join(root, "repo");
+      const relativeWorkspaceDir = path.relative(process.cwd(), workspaceDir);
+      await fs.mkdir(workspaceDir, { recursive: true });
+      await fs.writeFile(
+        path.join(workspaceDir, DEFAULT_AGENTS_FILENAME),
+        "relative rules",
+        "utf8",
+      );
+
+      const files = await loadWorkspaceBootstrapFiles(relativeWorkspaceDir);
+      const agents = files.find((file) => file.name === DEFAULT_AGENTS_FILENAME);
+
+      expect(agents?.missing).toBe(false);
+      expect(agents?.content).toBe("relative rules");
+      expect(agents?.path).toBe(path.join(workspaceDir, DEFAULT_AGENTS_FILENAME));
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("omits memory entries when no memory files exist", async () => {
     const tempDir = await makeTempWorkspace("openclaw-workspace-");
 
@@ -258,6 +282,44 @@ describe("loadWorkspaceBootstrapFiles", () => {
     } finally {
       await fs.rm(rootDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("loadWorkspaceBootstrapFileFromPath", () => {
+  it("resolves relative paths against the workspace root", async () => {
+    const workspaceDir = await makeTempWorkspace("openclaw-workspace-");
+    await writeWorkspaceFile({
+      dir: workspaceDir,
+      name: DEFAULT_AGENTS_FILENAME,
+      content: "repo rules",
+    });
+
+    const file = await loadWorkspaceBootstrapFileFromPath({
+      workspaceDir,
+      filePath: DEFAULT_AGENTS_FILENAME,
+      name: DEFAULT_AGENTS_FILENAME,
+    });
+
+    expect(file.path).toBe(path.join(workspaceDir, DEFAULT_AGENTS_FILENAME));
+    expect(file.content).toBe("repo rules");
+    expect(file.missing).toBe(false);
+  });
+
+  it("treats whitespace-only paths as unavailable instead of resolving them literally", async () => {
+    const workspaceDir = await makeTempWorkspace("openclaw-workspace-");
+
+    const file = await loadWorkspaceBootstrapFileFromPath({
+      workspaceDir,
+      filePath: "   ",
+      name: DEFAULT_AGENTS_FILENAME,
+    });
+
+    expect(file).toEqual({
+      name: DEFAULT_AGENTS_FILENAME,
+      path: path.join(workspaceDir, DEFAULT_AGENTS_FILENAME),
+      missing: true,
+      unavailableReason: "path",
+    });
   });
 });
 

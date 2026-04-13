@@ -46,6 +46,25 @@ describe("agent defaults schema", () => {
     expect(() => AgentDefaultsSchema.parse({ contextInjection: "never" })).toThrow();
   });
 
+  it("accepts bootstrapSignatureMode: lenient", () => {
+    const result = AgentDefaultsSchema.parse({ bootstrapSignatureMode: "lenient" })!;
+    expect(result.bootstrapSignatureMode).toBe("lenient");
+  });
+
+  it("accepts bootstrapSignatureMode: strict", () => {
+    const result = AgentDefaultsSchema.parse({ bootstrapSignatureMode: "strict" })!;
+    expect(result.bootstrapSignatureMode).toBe("strict");
+  });
+
+  it("accepts bootstrapSignatureMode: auto", () => {
+    const result = AgentDefaultsSchema.parse({ bootstrapSignatureMode: "auto" })!;
+    expect(result.bootstrapSignatureMode).toBe("auto");
+  });
+
+  it("rejects invalid bootstrapSignatureMode values", () => {
+    expect(() => AgentDefaultsSchema.parse({ bootstrapSignatureMode: "off" })).toThrow();
+  });
+
   it("accepts embeddedPi.executionContract", () => {
     const result = AgentDefaultsSchema.parse({
       embeddedPi: {
@@ -71,5 +90,22 @@ describe("agent defaults schema", () => {
   it("rejects zero heartbeat timeoutSeconds", () => {
     expect(() => AgentDefaultsSchema.parse({ heartbeat: { timeoutSeconds: 0 } })).toThrow();
     expect(() => AgentEntrySchema.parse({ id: "ops", heartbeat: { timeoutSeconds: 0 } })).toThrow();
+  });
+
+  it("accepts model-aware AGENTS file overrides", () => {
+    expect(() =>
+      AgentDefaultsSchema.parse({
+        agentsFile: "AGENTS.gpt.md",
+        agentsFilesByModel: {
+          "openai/gpt-5.4": "AGENTS.gpt-5.4.md",
+        },
+        subagents: {
+          agentsFile: "SUBAGENTS.md",
+          agentsFilesByModel: {
+            "openai/gpt-5.4": "SUBAGENTS.gpt-5.4.md",
+          },
+        },
+      }),
+    ).not.toThrow();
   });
 });

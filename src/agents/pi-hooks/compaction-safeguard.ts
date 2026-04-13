@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import path from "node:path";
 import type { AgentMessage } from "@mariozechner/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext, FileOperations } from "@mariozechner/pi-coding-agent";
 import { extractSections } from "../../auto-reply/reply/post-compaction-context.js";
@@ -11,6 +10,8 @@ import {
   getCompactionProvider,
   type CompactionProvider,
 } from "../../plugins/compaction-provider.js";
+import { resolveUserPath } from "../../utils.js";
+import { resolveBootstrapFilesWithSignatureForRun } from "../bootstrap-files.js";
 import {
   hasMeaningfulConversationContent,
   isRealConversationMessage,
@@ -672,32 +673,52 @@ function extractLatestUserAsk(messages: AgentMessage[]): string | null {
 
 /**
  * Read and format critical workspace context for compaction summary.
- * Extracts "Session Startup" and "Red Lines" from AGENTS.md.
+ * Extracts "Session Startup" and "Red Lines" from the effective AGENTS source.
  * Falls back to legacy names "Every Session" and "Safety".
  * Limited to 2000 chars to avoid bloating the summary.
  */
-async function readWorkspaceContextForSummary(): Promise<string> {
+async function readWorkspaceContextForSummary(
+  runtime?: ReturnType<typeof getCompactionSafeguardRuntime>,
+): Promise<string> {
   const MAX_SUMMARY_CONTEXT_CHARS = 2000;
-  const workspaceDir = process.cwd();
-  const agentsPath = path.join(workspaceDir, "AGENTS.md");
+  const workspaceDir = resolveUserPath(runtime?.workspaceDir ?? process.cwd());
+  const { bootstrapFiles } = await resolveBootstrapFilesWithSignatureForRun({
+    workspaceDir,
+    config: runtime?.cfg,
+    sessionKey: runtime?.sessionKey,
+    sessionId: runtime?.sessionId,
+    agentId: runtime?.agentId,
+    modelProviderId: runtime?.modelProviderId,
+    modelId: runtime?.modelId,
+  });
+  const bootstrapFile = bootstrapFiles.find((file) => file.name === "AGENTS.md");
+  if (!bootstrapFile) {
+    return "";
+  }
+  const agentsPath = bootstrapFile.path;
+  const cachedContent = bootstrapFile.content;
 
   try {
-    const opened = await openBoundaryFile({
-      absolutePath: agentsPath,
-      rootPath: workspaceDir,
-      boundaryLabel: "workspace root",
-    });
-    if (!opened.ok) {
-      return "";
-    }
+    const content =
+      cachedContent ??
+      (await (async () => {
+        const opened = await openBoundaryFile({
+          absolutePath: agentsPath,
+          rootPath: workspaceDir,
+          boundaryLabel: "workspace root",
+        });
+        if (!opened.ok) {
+          return "";
+        }
 
-    const content = (() => {
-      try {
-        return fs.readFileSync(opened.fd, "utf-8");
-      } finally {
-        fs.closeSync(opened.fd);
-      }
-    })();
+        return (() => {
+          try {
+            return fs.readFileSync(opened.fd, "utf-8");
+          } finally {
+            fs.closeSync(opened.fd);
+          }
+        })();
+      })());
     // Accept legacy section names ("Every Session", "Safety") as fallback
     // for backward compatibility with older AGENTS.md templates.
     let sections = extractSections(content, ["Session Startup", "Red Lines"]);
@@ -817,7 +838,7 @@ export default function compactionSafeguardExtension(api: ExtensionAPI): void {
           if (providerResult !== undefined) {
             // Provider succeeded — assemble suffix metadata and return.
             // No quality guard: the provider is trusted.
-            const workspaceContext = await readWorkspaceContextForSummary();
+            const workspaceContext = await readWorkspaceContextForSummary(runtime);
             const suffix = assembleSuffix({
               splitTurnSection,
               preservedTurnsSection,
@@ -1096,7 +1117,7 @@ export default function compactionSafeguardExtension(api: ExtensionAPI): void {
 
       // Cap the main history body first, then append split-turn context, preserved
       // turns, diagnostics, and workspace rules so they survive truncation.
-      const workspaceContext = await readWorkspaceContextForSummary();
+      const workspaceContext = await readWorkspaceContextForSummary(runtime);
       const suffix = assembleSuffix({
         splitTurnSection: lastSplitTurnSection,
         preservedTurnsSection,

@@ -6,7 +6,11 @@ import { openBoundaryFile } from "../infra/boundary-file-read.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { isCronSessionKey, isSubagentSessionKey } from "../routing/session-key.js";
-import { normalizeOptionalLowercaseString, readStringValue } from "../shared/string-coerce.js";
+import {
+  normalizeOptionalLowercaseString,
+  normalizeOptionalString,
+  readStringValue,
+} from "../shared/string-coerce.js";
 import { resolveUserPath } from "../utils.js";
 import { resolveWorkspaceTemplateDir } from "./workspace-templates.js";
 
@@ -49,6 +53,11 @@ const workspaceFileCache = new Map<string, { content: string; identity: string }
 type WorkspaceGuardedReadResult =
   | { ok: true; content: string }
   | { ok: false; reason: "path" | "validation" | "io"; error?: unknown };
+
+type WorkspaceGuardedReadFailureReason = Extract<
+  WorkspaceGuardedReadResult,
+  { ok: false }
+>["reason"];
 
 function workspaceFileIdentity(stat: syncFs.Stats, canonicalPath: string): string {
   return `${canonicalPath}|${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}`;
@@ -146,6 +155,7 @@ export type WorkspaceBootstrapFile = {
   path: string;
   content?: string;
   missing: boolean;
+  unavailableReason?: WorkspaceGuardedReadFailureReason;
 };
 
 export type ExtraBootstrapLoadDiagnosticCode =
@@ -484,6 +494,46 @@ async function resolveMemoryBootstrapEntry(
   return null;
 }
 
+export async function loadWorkspaceBootstrapFileFromPath(params: {
+  workspaceDir: string;
+  filePath: string;
+  name: WorkspaceBootstrapFileName;
+}): Promise<WorkspaceBootstrapFile> {
+  const resolvedDir = resolveUserPath(params.workspaceDir);
+  const normalizedFilePath = normalizeOptionalString(params.filePath);
+  if (!normalizedFilePath) {
+    return {
+      name: params.name,
+      path: path.join(resolvedDir, params.name),
+      missing: true,
+      unavailableReason: "path",
+    };
+  }
+  const resolvedPath = normalizedFilePath.startsWith("~")
+    ? resolveUserPath(normalizedFilePath)
+    : path.isAbsolute(normalizedFilePath)
+      ? path.resolve(normalizedFilePath)
+      : path.resolve(resolvedDir, normalizedFilePath);
+  const loaded = await readWorkspaceFileWithGuards({
+    filePath: resolvedPath,
+    workspaceDir: resolvedDir,
+  });
+  if (loaded.ok) {
+    return {
+      name: params.name,
+      path: resolvedPath,
+      content: loaded.content,
+      missing: false,
+    };
+  }
+  return {
+    name: params.name,
+    path: resolvedPath,
+    missing: true,
+    unavailableReason: loaded.reason,
+  };
+}
+
 export async function loadWorkspaceBootstrapFiles(dir: string): Promise<WorkspaceBootstrapFile[]> {
   const resolvedDir = resolveUserPath(dir);
 
@@ -493,55 +543,51 @@ export async function loadWorkspaceBootstrapFiles(dir: string): Promise<Workspac
   }> = [
     {
       name: DEFAULT_AGENTS_FILENAME,
-      filePath: path.join(resolvedDir, DEFAULT_AGENTS_FILENAME),
+      filePath: DEFAULT_AGENTS_FILENAME,
     },
     {
       name: DEFAULT_SOUL_FILENAME,
-      filePath: path.join(resolvedDir, DEFAULT_SOUL_FILENAME),
+      filePath: DEFAULT_SOUL_FILENAME,
     },
     {
       name: DEFAULT_TOOLS_FILENAME,
-      filePath: path.join(resolvedDir, DEFAULT_TOOLS_FILENAME),
+      filePath: DEFAULT_TOOLS_FILENAME,
     },
     {
       name: DEFAULT_IDENTITY_FILENAME,
-      filePath: path.join(resolvedDir, DEFAULT_IDENTITY_FILENAME),
+      filePath: DEFAULT_IDENTITY_FILENAME,
     },
     {
       name: DEFAULT_USER_FILENAME,
-      filePath: path.join(resolvedDir, DEFAULT_USER_FILENAME),
+      filePath: DEFAULT_USER_FILENAME,
     },
     {
       name: DEFAULT_HEARTBEAT_FILENAME,
-      filePath: path.join(resolvedDir, DEFAULT_HEARTBEAT_FILENAME),
+      filePath: DEFAULT_HEARTBEAT_FILENAME,
     },
     {
       name: DEFAULT_BOOTSTRAP_FILENAME,
-      filePath: path.join(resolvedDir, DEFAULT_BOOTSTRAP_FILENAME),
+      filePath: DEFAULT_BOOTSTRAP_FILENAME,
     },
   ];
 
   const memoryEntry = await resolveMemoryBootstrapEntry(resolvedDir);
   if (memoryEntry) {
-    entries.push(memoryEntry);
+    entries.push({
+      name: memoryEntry.name,
+      filePath: memoryEntry.name,
+    });
   }
 
   const result: WorkspaceBootstrapFile[] = [];
   for (const entry of entries) {
-    const loaded = await readWorkspaceFileWithGuards({
-      filePath: entry.filePath,
-      workspaceDir: resolvedDir,
-    });
-    if (loaded.ok) {
-      result.push({
+    result.push(
+      await loadWorkspaceBootstrapFileFromPath({
+        workspaceDir: resolvedDir,
+        filePath: entry.filePath,
         name: entry.name,
-        path: entry.filePath,
-        content: loaded.content,
-        missing: false,
-      });
-    } else {
-      result.push({ name: entry.name, path: entry.filePath, missing: true });
-    }
+      }),
+    );
   }
   return result;
 }
