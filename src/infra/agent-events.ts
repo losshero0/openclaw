@@ -188,7 +188,7 @@ export function registerAgentRunContext(runId: string, context: AgentRunContext)
   if (context.lifecyclePhase) {
     existing.lifecyclePhase = context.lifecyclePhase;
   }
-  if (context.timeoutPhase) {
+  if ("timeoutPhase" in context) {
     existing.timeoutPhase = context.timeoutPhase;
   }
   if (context.phaseTimings) {

@@ -156,6 +156,57 @@ function writeSse(res: ServerResponse, events: StreamEvent[]) {
   res.end(body);
 }
 
+/**
+ * Write Anthropic Messages SSE stream.  The real API emits typed
+ * `event:` lines (`message_start`, `content_block_start`, etc.).
+ * We replicate just enough of the protocol for the SDK streaming
+ * consumer to reconstruct the final `Message` object.
+ */
+function writeAnthropicSse(res: ServerResponse, messageResponse: Record<string, unknown>) {
+  const content = (messageResponse.content ?? []) as Array<Record<string, unknown>>;
+  const lines: string[] = [];
+
+  // 1. message_start – full message skeleton with empty content
+  lines.push(
+    `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { ...messageResponse, content: [] } })}\n`,
+  );
+
+  // 2. One content_block_start + delta + stop per content block
+  for (let idx = 0; idx < content.length; idx++) {
+    const block = content[idx];
+    lines.push(
+      `event: content_block_start\ndata: ${JSON.stringify({ type: "content_block_start", index: idx, content_block: block })}\n`,
+    );
+    if (block.type === "text") {
+      lines.push(
+        `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: idx, delta: { type: "text_delta", text: block.text } })}\n`,
+      );
+    } else if (block.type === "tool_use") {
+      lines.push(
+        `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: idx, delta: { type: "input_json_delta", partial_json: JSON.stringify(block.input) } })}\n`,
+      );
+    }
+    lines.push(
+      `event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: idx })}\n`,
+    );
+  }
+
+  // 3. message_delta + message_stop
+  lines.push(
+    `event: message_delta\ndata: ${JSON.stringify({ type: "message_delta", delta: { stop_reason: messageResponse.stop_reason, stop_sequence: null }, usage: { output_tokens: (messageResponse.usage as Record<string, unknown>)?.output_tokens ?? 0 } })}\n`,
+  );
+  lines.push(`event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n`);
+
+  const body = lines.join("\n");
+  res.writeHead(200, {
+    "content-type": "text/event-stream",
+    "cache-control": "no-store",
+    connection: "keep-alive",
+    "content-length": Buffer.byteLength(body),
+  });
+  res.end(body);
+}
+
 function countApproxTokens(text: string) {
   const trimmed = text.trim();
   if (!trimmed) {
@@ -1299,21 +1350,6 @@ export async function startQaMockOpenAiServer(params?: { host?: string; port?: n
         });
         return;
       }
-      // Anthropic Messages supports SSE streaming in the real API, but the
-      // QA suite runner always runs mock provider mode with streaming off.
-      // Reject explicit streaming requests with an Anthropic-shaped 400 so
-      // the failure mode is obvious instead of silently returning a
-      // non-streaming JSON response that the caller never asked for.
-      if (body.stream === true) {
-        writeJson(res, 400, {
-          type: "error",
-          error: {
-            type: "invalid_request_error",
-            message: "Anthropic Messages streaming is not supported by the qa-lab mock server.",
-          },
-        });
-        return;
-      }
       const {
         events,
         input,
@@ -1340,6 +1376,12 @@ export async function startQaMockOpenAiServer(params?: { host?: string; port?: n
       requests.push(lastRequest);
       if (requests.length > 50) {
         requests.splice(0, requests.length - 50);
+      }
+      // The Anthropic transport always sends stream:true, so we must
+      // support SSE streaming here to keep the QA baseline lane usable.
+      if (body.stream === true) {
+        writeAnthropicSse(res, responseBody);
+        return;
       }
       writeJson(res, 200, responseBody);
       return;

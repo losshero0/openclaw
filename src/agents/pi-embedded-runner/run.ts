@@ -677,6 +677,10 @@ export async function runEmbeddedPiAgent(
           const runtimeAuthRetry = authRetryPending;
           authRetryPending = false;
           attemptedThinking.add(thinkLevel);
+          // Clear stale timeout phase from any previous attempt so that a
+          // successful retry does not inherit timeout attribution from an
+          // earlier failed attempt.
+          updateAgentRunContext(params.runId, { timeoutPhase: undefined });
           await fs.mkdir(resolvedWorkspace, { recursive: true });
 
           const basePrompt =
