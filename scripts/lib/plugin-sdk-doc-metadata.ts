@@ -74,6 +74,9 @@ export const pluginSdkDocMetadata = {
   "provider-onboard": {
     category: "provider",
   },
+  "provider-http-runtime": {
+    category: "provider",
+  },
   "runtime-store": {
     category: "runtime",
   },
