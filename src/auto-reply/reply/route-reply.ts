@@ -66,6 +66,8 @@ export type RouteReplyParams = {
   isGroup?: boolean;
   /** Group or channel identifier for correlation with received events */
   groupId?: string;
+  /** Author identifier of the quoted message (provider-specific, e.g. phone number or UUID for Signal). */
+  replyToAuthor?: string;
 };
 
 export type RouteReplyResult = {
@@ -187,6 +189,15 @@ export async function routeReply(params: RouteReplyParams): Promise<RouteReplyRe
       ? (replyTransport.threadId ?? null)
       : (threadId ?? null);
 
+  // Only forward replyToAuthor when the reply target hasn't been remapped.
+  // If resolvedReplyToId differs from the original payload's replyToId (due to
+  // a [[reply_to:...]] directive or transport override), the inbound author no
+  // longer matches the new quote target — omit it to avoid mismatched metadata.
+  const resolvedReplyToAuthor =
+    resolvedReplyToId === params.payload.replyToId
+      ? (params.replyToAuthor ?? payload.replyToAuthor ?? null)
+      : null;
+
   try {
     // Provider docking: this is an execution boundary (we're about to send).
     // Keep the module cheap to import by loading outbound plumbing lazily.
@@ -207,6 +218,7 @@ export async function routeReply(params: RouteReplyParams): Promise<RouteReplyRe
       accountId: accountId ?? undefined,
       payloads: [externalPayload],
       replyToId: resolvedReplyToId ?? null,
+      replyToAuthor: resolvedReplyToAuthor,
       threadId: resolvedThreadId,
       session: outboundSession,
       abortSignal,
