@@ -15,6 +15,10 @@ import { resolveOpenClawAgentDir } from "../agent-paths.js";
 import {
   hasConfiguredModelFallbacks,
   resolveAgentExecutionContract,
+  resolveAgentPersonalityMode,
+  resolveAgentPersonalityModel,
+  resolveAgentPersonalitySanitizer,
+  resolveAgentPersonalitySanitizerMaxChars,
   resolveSessionAgentIds,
 } from "../agent-scope.js";
 import {
@@ -105,6 +109,7 @@ import {
 } from "./run/incomplete-turn.js";
 import type { RunEmbeddedPiAgentParams } from "./run/params.js";
 import { buildEmbeddedRunPayloads } from "./run/payloads.js";
+import { classifyTurnIntent, runPersonalityCloseout } from "./run/personality-routing.js";
 import { handleRetryLimitExhaustion } from "./run/retry-limit.js";
 import { resolveEffectiveRuntimeModel, resolveHookModelSelection } from "./run/setup.js";
 import { mergeAttemptToolMediaPayloads } from "./run/tool-media-payloads.js";
@@ -273,6 +278,54 @@ export async function runEmbeddedPiAgent(
       modelId = hookSelection.modelId;
       const legacyBeforeAgentStartResult = hookSelection.legacyBeforeAgentStartResult;
 
+      // --- Hybrid personality model swap ---
+      // Resolve personality mode BEFORE resolveModelAsync so personality
+      // turns get the personality model resolved instead of the execution
+      // model. The model swap happens at the provider/modelId level so the
+      // full model resolution pipeline (auth, registry, transport) runs
+      // against the correct model.
+      const { sessionAgentId: earlySessionAgentId } = resolveSessionAgentIds({
+        sessionKey: params.sessionKey,
+        config: params.config,
+        agentId: params.agentId ?? undefined,
+      });
+      const personalityMode =
+        resolveAgentPersonalityMode(params.config, earlySessionAgentId) ?? "off";
+      // Resolve the personality model ref when EITHER hybrid mode or sanitizer
+      // is active. The sanitizer can run independently of hybrid routing.
+      const sanitizerMayRun =
+        resolveAgentPersonalitySanitizer(params.config, earlySessionAgentId) === true ||
+        personalityMode === "hybrid";
+      const personalityModelRef = sanitizerMayRun
+        ? resolveAgentPersonalityModel(params.config, earlySessionAgentId)
+        : undefined;
+      const turnIntent =
+        personalityMode === "hybrid"
+          ? classifyTurnIntent({
+              prompt: params.prompt,
+              trigger: params.trigger,
+              disableTools: params.disableTools,
+            })
+          : ("execution" as const);
+      // Store the original execution model for agentMeta display
+      const executionModelId = modelId;
+      const executionProvider = provider;
+      // Swap to personality model for personality turns. Use first-slash
+      // semantics so refs like `openai/gpt-5.2-instant` split correctly
+      // (provider = "openai", model = "gpt-5.2-instant") regardless of
+      // whether the model portion itself contains slashes.
+      if (personalityMode === "hybrid" && turnIntent === "personality" && personalityModelRef) {
+        const slashIndex = personalityModelRef.indexOf("/");
+        if (slashIndex > 0) {
+          provider = personalityModelRef.slice(0, slashIndex);
+          modelId = personalityModelRef.slice(slashIndex + 1);
+        } else {
+          // Bare model name — keep the same provider
+          modelId = personalityModelRef;
+        }
+      }
+      // --- End personality model swap ---
+
       const { model, error, authStorage, modelRegistry } = await resolveModelAsync(
         provider,
         modelId,
@@ -414,6 +467,10 @@ export async function runEmbeddedPiAgent(
       });
       const executionContract = strictAgenticActive ? "strict-agentic" : "default";
       const maxPlanningOnlyRetryAttempts = resolvePlanningOnlyRetryLimit(executionContract);
+
+      // personalityMode, personalityModelRef, and turnIntent are resolved
+      // earlier (before resolveModelAsync) so the personality model is
+      // actually resolved for personality turns.
 
       const MAX_TIMEOUT_COMPACTION_ATTEMPTS = 2;
       const MAX_OVERFLOW_COMPACTION_ATTEMPTS = 3;
@@ -1490,8 +1547,27 @@ export async function runEmbeddedPiAgent(
           });
           const agentMeta: EmbeddedPiAgentMeta = {
             sessionId: sessionIdUsed,
-            provider: sessionLastAssistant?.provider ?? provider,
-            model: sessionLastAssistant?.model ?? model.id,
+            // In hybrid mode, always report the execution provider/model so
+            // the persisted session identity is consistent regardless of
+            // whether this turn routed to the personality model.
+            provider:
+              personalityMode === "hybrid"
+                ? executionProvider
+                : (sessionLastAssistant?.provider ?? provider),
+            model:
+              personalityMode === "hybrid"
+                ? executionModelId
+                : (sessionLastAssistant?.model ?? model.id),
+            // Record the actual model that handled this turn so downstream
+            // usage/cost attribution uses the correct model identity.
+            routedTo:
+              personalityMode === "hybrid"
+                ? {
+                    provider,
+                    model: model.id,
+                    intent: turnIntent,
+                  }
+                : undefined,
             usage: usageMeta.usage,
             lastCallUsage: usageMeta.lastCallUsage,
             promptTokens: usageMeta.promptTokens,
@@ -1499,7 +1575,7 @@ export async function runEmbeddedPiAgent(
           };
           const finalAssistantVisibleText = resolveFinalAssistantVisibleText(sessionLastAssistant);
 
-          const payloads = buildEmbeddedRunPayloads({
+          let payloads = buildEmbeddedRunPayloads({
             assistantTexts: attempt.assistantTexts,
             toolMetas: attempt.toolMetas,
             lastAssistant: attempt.lastAssistant,
@@ -1517,6 +1593,146 @@ export async function runEmbeddedPiAgent(
             didSendViaMessagingTool: attempt.didSendViaMessagingTool,
             didSendDeterministicApprovalPrompt: attempt.didSendDeterministicApprovalPrompt,
           });
+          // --- Personality sanitizer (pre-send, Option B) ---
+          // Two independent controls:
+          // 1. personalityMode === "hybrid" enables turn routing
+          // 2. sanitizerEnabled enables the execution-output rewrite
+          // Both can be used together or independently.
+          const sanitizerExplicit = resolveAgentPersonalitySanitizer(
+            params.config,
+            earlySessionAgentId,
+          );
+          const sanitizerEnabled =
+            sanitizerExplicit !== undefined ? sanitizerExplicit : personalityMode === "hybrid"; // default on when hybrid
+          const sanitizerMaxChars = resolveAgentPersonalitySanitizerMaxChars(
+            params.config,
+            earlySessionAgentId,
+          );
+          if (
+            sanitizerEnabled &&
+            personalityModelRef &&
+            turnIntent === "execution" &&
+            !aborted &&
+            payloads.length > 0 &&
+            !attempt.didSendViaMessagingTool
+          ) {
+            const visibleText = payloads
+              .filter((p) => typeof p.text === "string" && !p.isError && !p.isReasoning)
+              .map((p) => p.text)
+              .join("\n\n")
+              .trim();
+            // Skip the sanitizer for very short outputs — the latency of
+            // a model call isn't worth it for "Fixed." or "Done." responses.
+            const SANITIZER_MIN_CHARS = 60;
+            if (visibleText.length >= SANITIZER_MIN_CHARS) {
+              // Trailing-portion logic: if the message exceeds maxChars,
+              // only rewrite the last portion. Split at a paragraph boundary
+              // (\n\n) near the maxChars position so we don't cut through a
+              // code block — code-block extraction inside runPersonalityCloseout
+              // needs to see complete fences.
+              let textToRewrite: string;
+              let preservedHead: string;
+              if (sanitizerMaxChars > 0 && visibleText.length > sanitizerMaxChars) {
+                const targetSplit = visibleText.length - sanitizerMaxChars;
+                // Find the nearest paragraph break after the target point,
+                // but never split inside a fenced code block — blank lines
+                // inside fences would create an incomplete fence that
+                // extractCodeBlocks can't match.
+                let breakIndex = visibleText.indexOf("\n\n", targetSplit);
+                if (breakIndex > 0 && breakIndex < targetSplit + 500) {
+                  // Check if this break falls inside a code fence by counting
+                  // opening ``` markers before the break point. Odd count means
+                  // we're inside a fence — scan forward for the closing ```.
+                  const beforeBreak = visibleText.slice(0, breakIndex);
+                  const fenceCount = (beforeBreak.match(/^```/gm) || []).length;
+                  if (fenceCount % 2 !== 0) {
+                    // Inside a fence — move split to after the closing fence
+                    const closingFence = visibleText.indexOf("\n```", breakIndex);
+                    if (closingFence > 0) {
+                      const afterFence = visibleText.indexOf("\n", closingFence + 4);
+                      breakIndex = afterFence > 0 ? afterFence + 1 : closingFence + 4;
+                    } else {
+                      // No closing fence found — don't split at all
+                      breakIndex = -1;
+                    }
+                  }
+                }
+                const splitAt =
+                  breakIndex > 0 && breakIndex < visibleText.length ? breakIndex : targetSplit; // Fall back to exact position
+                preservedHead = visibleText.slice(0, splitAt);
+                textToRewrite = visibleText.slice(splitAt);
+              } else {
+                preservedHead = "";
+                textToRewrite = visibleText;
+              }
+              const personalitySlash = personalityModelRef.indexOf("/");
+              const pProvider =
+                personalitySlash > 0
+                  ? personalityModelRef.slice(0, personalitySlash)
+                  : executionProvider;
+              const pModelId =
+                personalitySlash > 0
+                  ? personalityModelRef.slice(personalitySlash + 1)
+                  : personalityModelRef;
+              log.info(
+                `personality-sanitizer: runId=${params.runId} ` +
+                  `personalityModel=${pProvider}/${pModelId} ` +
+                  `total=${visibleText.length} rewriting=${textToRewrite.length} ` +
+                  `preserved=${preservedHead.length}`,
+              );
+              // Only forward execution auth profile IDs when the personality
+              // provider matches the execution provider. Cross-provider profile
+              // forwarding would cause auth resolution to fail silently.
+              const sameProvider = pProvider === executionProvider;
+              const closeoutResult = await runPersonalityCloseout({
+                cfg: params.config,
+                personalityProvider: pProvider,
+                personalityModelId: pModelId,
+                agentDir,
+                workspaceDir: resolvedWorkspace,
+                executionText: textToRewrite,
+                signal: params.abortSignal,
+                profileId: sameProvider ? lastProfileId : undefined,
+                preferredProfile: sameProvider ? preferredProfileId : undefined,
+              });
+              if (closeoutResult) {
+                // Accumulate the closeout's token usage into the run total
+                // so it appears in agentMeta.usage and downstream cost reporting.
+                if (closeoutResult.usage) {
+                  mergeUsageIntoAccumulator(usageAccumulator, closeoutResult.usage);
+                  // Rebuild usage meta to include the closeout tokens
+                  const updatedUsage = buildUsageAgentMetaFields({
+                    usageAccumulator,
+                    lastAssistantUsage: sessionLastAssistant?.usage as UsageLike | undefined,
+                    lastRunPromptUsage,
+                    lastTurnTotal,
+                  });
+                  agentMeta.usage = updatedUsage.usage;
+                }
+                const finalText = preservedHead
+                  ? `${preservedHead}${closeoutResult.text}`
+                  : closeoutResult.text;
+                let rewrittenUsed = false;
+                payloads = payloads.map((p) => {
+                  if (
+                    typeof p.text === "string" &&
+                    !p.isError &&
+                    !p.isReasoning &&
+                    !rewrittenUsed
+                  ) {
+                    rewrittenUsed = true;
+                    return { ...p, text: finalText };
+                  }
+                  if (typeof p.text === "string" && !p.isError && !p.isReasoning && rewrittenUsed) {
+                    return { ...p, text: "" };
+                  }
+                  return p;
+                });
+              }
+            }
+          }
+          // --- End personality sanitizer ---
+
           const payloadsWithToolMedia = mergeAttemptToolMediaPayloads({
             payloads,
             toolMediaUrls: attempt.toolMediaUrls,
