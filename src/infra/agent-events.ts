@@ -134,6 +134,13 @@ type AgentEventState = {
   seqByRun: Map<string, number>;
   listeners: Set<(evt: AgentEventPayload) => void>;
   runContextById: Map<string, AgentRunContext>;
+  /**
+   * Short-lived snapshots of run contexts captured just before clearing.
+   * This allows promise-chain consumers (e.g. `.then`/`.catch` handlers on
+   * `agentCommandFromIngress`) to read context that was cleared by the
+   * `finally` block in `agentCommandInternal` before the promise resolved.
+   */
+  completedRunContextById: Map<string, { ctx: AgentRunContext; clearedAt: number }>;
 };
 
 const AGENT_EVENT_STATE_KEY = Symbol.for("openclaw.agentEvents.state");
@@ -143,6 +150,7 @@ function getAgentEventState(): AgentEventState {
     seqByRun: new Map<string, number>(),
     listeners: new Set<(evt: AgentEventPayload) => void>(),
     runContextById: new Map<string, AgentRunContext>(),
+    completedRunContextById: new Map<string, { ctx: AgentRunContext; clearedAt: number }>(),
   }));
 }
 
@@ -201,7 +209,8 @@ export function registerAgentRunContext(runId: string, context: AgentRunContext)
 }
 
 export function getAgentRunContext(runId: string) {
-  return getAgentEventState().runContextById.get(runId);
+  const state = getAgentEventState();
+  return state.runContextById.get(runId) ?? state.completedRunContextById.get(runId)?.ctx;
 }
 
 export function updateAgentRunContext(runId: string, patch: AgentRunContext) {
@@ -211,8 +220,18 @@ export function updateAgentRunContext(runId: string, patch: AgentRunContext) {
   registerAgentRunContext(runId, patch);
 }
 
+/** Max age for completed-run context snapshots (10 seconds). */
+const COMPLETED_CONTEXT_TTL_MS = 10_000;
+
 export function clearAgentRunContext(runId: string) {
   const state = getAgentEventState();
+  // Snapshot the context before clearing so that promise-chain consumers
+  // (e.g. `.then`/`.catch` handlers that run after this `finally`) can
+  // still read timing and phase metadata via getAgentRunContext.
+  const existing = state.runContextById.get(runId);
+  if (existing) {
+    state.completedRunContextById.set(runId, { ctx: { ...existing }, clearedAt: Date.now() });
+  }
   state.runContextById.delete(runId);
   state.seqByRun.delete(runId);
 }
@@ -236,12 +255,20 @@ export function sweepStaleRunContexts(maxAgeMs = 30 * 60 * 1000): number {
       swept++;
     }
   }
+  // Also sweep expired completed-run snapshots.
+  for (const [runId, entry] of state.completedRunContextById.entries()) {
+    if (now - entry.clearedAt > COMPLETED_CONTEXT_TTL_MS) {
+      state.completedRunContextById.delete(runId);
+    }
+  }
   return swept;
 }
 
 export function resetAgentRunContextForTest() {
-  getAgentEventState().runContextById.clear();
-  getAgentEventState().seqByRun.clear();
+  const state = getAgentEventState();
+  state.runContextById.clear();
+  state.seqByRun.clear();
+  state.completedRunContextById.clear();
 }
 
 export function emitAgentEvent(event: Omit<AgentEventPayload, "seq" | "ts">) {
@@ -340,4 +367,5 @@ export function resetAgentEventsForTest() {
   state.seqByRun.clear();
   state.listeners.clear();
   state.runContextById.clear();
+  state.completedRunContextById.clear();
 }

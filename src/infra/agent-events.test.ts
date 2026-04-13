@@ -23,10 +23,15 @@ describe("agent-events sequencing", () => {
     resetAgentEventsForTest();
   });
 
-  test("stores and clears run context", async () => {
+  test("stores and clears run context, preserving a short-lived snapshot", async () => {
     registerAgentRunContext("run-1", { sessionKey: "main" });
     expect(getAgentRunContext("run-1")?.sessionKey).toBe("main");
     clearAgentRunContext("run-1");
+    // After clearing, the context is still readable as a completed snapshot
+    // so that promise-chain consumers can access timing/phase metadata.
+    expect(getAgentRunContext("run-1")?.sessionKey).toBe("main");
+    // A full reset (as used between tests) removes snapshots entirely.
+    resetAgentEventsForTest();
     expect(getAgentRunContext("run-1")).toBeUndefined();
   });
 
