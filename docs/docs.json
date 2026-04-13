@@ -1009,6 +1009,7 @@
                 "group": "Messaging platforms",
                 "pages": [
                   "channels/bluebubbles",
+                  "channels/bluesky",
                   "channels/discord",
                   "channels/feishu",
                   "channels/googlechat",
