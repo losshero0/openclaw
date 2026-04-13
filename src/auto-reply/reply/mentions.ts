@@ -1,5 +1,6 @@
 import { resolveAgentConfig } from "../../agents/agent-scope.js";
 import type { ChannelId } from "../../channels/plugins/channel-id.types.js";
+import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { getLoadedChannelPluginById } from "../../channels/plugins/registry-loaded.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import { normalizeAnyChannelId } from "../../channels/registry.js";
@@ -213,7 +214,10 @@ export function stripMentions(
     (normalizeOptionalLowercaseString(ctx.Provider) as ChannelId | undefined) ??
     null;
   const providerMentions = providerId
-    ? (getLoadedChannelPluginById(providerId) as ChannelPlugin | undefined)?.mentions
+    ? ((getLoadedChannelPluginById(providerId) as ChannelPlugin | undefined)?.mentions ??
+        // Fall back to non-loaded registry reads when the loaded registry isn't initialized
+        // (common in isolated/unit tests and some early-runtime paths).
+        getChannelPlugin(providerId)?.mentions)
     : undefined;
   const configRegexes = compileMentionPatternsCached({
     patterns: normalizeMentionPatterns(resolveMentionPatterns(cfg, agentId)),

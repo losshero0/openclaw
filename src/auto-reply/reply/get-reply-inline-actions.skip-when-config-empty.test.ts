@@ -36,6 +36,15 @@ vi.mock("../../channels/plugins/index.js", () => ({
   normalizeChannelId: (value?: string) => value?.trim().toLowerCase() || null,
 }));
 
+vi.mock("../../channels/plugins/registry-loaded.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../channels/plugins/registry-loaded.js")>();
+  return {
+    ...actual,
+    getLoadedChannelPluginById: (...args: unknown[]) => getChannelPluginMock(...args),
+  };
+});
+
 const createTypingController = (): TypingController => ({
   onReplyStart: async () => {},
   startTypingLoop: async () => {},

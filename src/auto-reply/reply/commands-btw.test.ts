@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
+import path from "node:path";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { buildCommandTestParams } from "./commands.test-harness.js";
@@ -31,6 +32,9 @@ function buildParams(commandBody: string) {
   } as OpenClawConfig;
   return buildCommandTestParams(commandBody, cfg, undefined, { workspaceDir: "/tmp/workspace" });
 }
+
+const resolvedAgentDirSuffix = (agentId: string) =>
+  path.join(".openclaw", "agents", agentId, "agent");
 
 describe("handleBtwCommand", () => {
   beforeEach(() => {
@@ -132,7 +136,7 @@ describe("handleBtwCommand", () => {
     expect(runBtwSideQuestionMock).toHaveBeenCalledWith(
       expect.objectContaining({
         question: "what changed?",
-        agentDir: expect.stringContaining("/agents/main/agent"),
+        agentDir: expect.stringContaining(resolvedAgentDirSuffix("main")),
         sessionEntry: params.sessionEntry,
         resolvedThinkLevel: "off",
         resolvedReasoningLevel: "off",
@@ -159,7 +163,7 @@ describe("handleBtwCommand", () => {
 
     expect(runBtwSideQuestionMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        agentDir: expect.stringContaining("/agents/worker-1/agent"),
+        agentDir: expect.stringContaining(resolvedAgentDirSuffix("worker-1")),
       }),
     );
     expect(result).toEqual({
@@ -188,7 +192,7 @@ describe("handleBtwCommand", () => {
     });
     expect(runBtwSideQuestionMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        agentDir: expect.stringContaining("/agents/worker-1/agent"),
+        agentDir: expect.stringContaining(resolvedAgentDirSuffix("worker-1")),
       }),
     );
     expect(result).toEqual({

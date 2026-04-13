@@ -1,4 +1,4 @@
-import type { Model } from "@mariozechner/pi-ai";
+import type { Api, Model } from "@mariozechner/pi-ai";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
@@ -47,7 +47,7 @@ describe("buildGuardedModelFetch", () => {
       provider: "openai",
       api: "openai-responses",
       baseUrl: "https://api.openai.com/v1",
-    } as unknown as Model<"openai-responses">;
+    } as unknown as Model<Api>;
 
     const fetcher = buildGuardedModelFetch(model);
     await fetcher("https://api.openai.com/v1/responses", {
@@ -80,7 +80,7 @@ describe("buildGuardedModelFetch", () => {
       provider: "ollama",
       api: "ollama-chat",
       baseUrl: "http://127.0.0.1:11434/v1",
-    } as unknown as Model<"ollama-chat">;
+    } as unknown as Model<Api>;
 
     const fetcher = buildGuardedModelFetch(model);
     await fetcher("http://127.0.0.1:11434/v1/chat/completions", {

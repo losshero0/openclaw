@@ -137,8 +137,8 @@ describe("runReplyAgent media path normalization", () => {
     });
 
     expect(result).toMatchObject({
-      mediaUrl: path.join("/tmp/workspace", "out", "generated.png"),
-      mediaUrls: [path.join("/tmp/workspace", "out", "generated.png")],
+      mediaUrl: path.resolve("/tmp/workspace", "out", "generated.png"),
+      mediaUrls: [path.resolve("/tmp/workspace", "out", "generated.png")],
     });
   });
 });
