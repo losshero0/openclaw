@@ -38,8 +38,8 @@ function gh(args, { json = true, allowFailure = false } = {}) {
   }
 }
 
-function ghGraphQL(query) {
-  return gh(["api", "graphql", "-f", `query=${query}`]);
+function ghGraphQL(query, options = {}) {
+  return gh(["api", "graphql", "-f", `query=${query}`], options);
 }
 
 // ─── Commands ───────────────────────────────────────────────────────────────
@@ -93,12 +93,84 @@ function cmdFetchContent(locationJson) {
   const type = location.type;
   const details = location.details;
 
-  if (
+  if (type === "discussion_comment") {
+    // Discussion comments can only be operated via GraphQL
+    const commentUrl = details.discussion_comment_url;
+    if (!commentUrl) fail("No discussion_comment_url in location details");
+
+    // Extract discussion number and comment id from URL
+    // Format: https://github.com/owner/repo/discussions/123#discussioncomment-456
+    const urlMatch = commentUrl.match(/discussions\/(\d+)#discussioncomment-(\d+)/);
+    if (!urlMatch) fail(`Cannot parse discussion comment URL: ${commentUrl}`);
+    const discussionNumber = urlMatch[1];
+    const discussionCommentDbId = urlMatch[2];
+
+    // Fetch discussion comment via GraphQL with pagination
+    const [owner, name] = REPO.split("/");
+    let comment = null;
+    let discussionId = null;
+    let cursor = null;
+    let hasNextPage = true;
+
+    while (hasNextPage && !comment) {
+      const afterClause = cursor ? `, after: "${cursor}"` : "";
+      const gql = ghGraphQL(`{
+        repository(owner: "${owner}", name: "${name}") {
+          discussion(number: ${discussionNumber}) {
+            id
+            url
+            comments(first: 50${afterClause}) {
+              pageInfo { hasNextPage endCursor }
+              nodes {
+                id
+                databaseId
+                author { login }
+                body
+                url
+              }
+            }
+          }
+        }
+      }`, { allowFailure: true });
+
+      const discussion = gql?.data?.repository?.discussion;
+      if (!discussion) fail(`Discussion #${discussionNumber} not found — it may have been deleted. The alert cannot be processed via this skill.`);
+
+      discussionId = discussion.id;
+      comment = discussion.comments.nodes.find(
+        (c) => String(c.databaseId) === discussionCommentDbId,
+      );
+      hasNextPage = discussion.comments.pageInfo.hasNextPage;
+      cursor = discussion.comments.pageInfo.endCursor;
+    }
+
+    if (!comment) fail(`Discussion comment #${discussionCommentDbId} not found in discussion #${discussionNumber}`);
+
+    const bodyFile = tmpFile("body.md");
+    fs.writeFileSync(bodyFile, comment.body || "");
+
+    console.log(
+      JSON.stringify(
+        {
+          type,
+          comment_node_id: comment.id,
+          discussion_node_id: discussionId,
+          discussion_number: Number(discussionNumber),
+          discussion_comment_db_id: Number(discussionCommentDbId),
+          author: comment.author?.login,
+          html_url: comment.url || commentUrl,
+          body_file: bodyFile,
+        },
+        null,
+        2,
+      ),
+    );
+  } else if (
     type === "issue_comment" ||
     type === "pull_request_comment" ||
     type === "pull_request_review_comment"
   ) {
-    // 从 url 中提取 comment ID
+    // Extract comment ID from URL
     const commentUrl =
       details.issue_comment_url ||
       details.pull_request_comment_url ||
@@ -109,7 +181,7 @@ function cmdFetchContent(locationJson) {
     const bodyFile = tmpFile("body.md");
     fs.writeFileSync(bodyFile, comment.body || "");
 
-    // 获取编辑历史
+    // Fetch edit history
     const nodeId = comment.node_id;
     const typeName =
       type === "pull_request_review_comment" ? "PullRequestReviewComment" : "IssueComment";
@@ -124,7 +196,7 @@ function cmdFetchContent(locationJson) {
     }`);
     const editCount = gql?.data?.node?.userContentEdits?.totalCount ?? 0;
 
-    // 提取 issue number（从 html_url）
+    // Extract issue number from html_url
     const htmlUrl = comment.html_url || details.html_url || "";
     const issueMatch = htmlUrl.match(/\/(issues|pull)\/(\d+)/);
     const issueNumber = issueMatch ? issueMatch[2] : null;
@@ -229,7 +301,7 @@ function cmdFetchContent(locationJson) {
           start_line: details.start_line,
           end_line: details.end_line,
           html_url: details.html_url || details.commit_url || details.blob_url || null,
-          // commit 没有 body 文件
+          // No body file for commits
           body_file: null,
         },
         null,
@@ -279,6 +351,44 @@ function cmdDeleteComment(commentId) {
 }
 
 /**
+ * delete-discussion-comment <node-id>
+ * Delete a discussion comment via GraphQL (and all its edit history).
+ */
+function cmdDeleteDiscussionComment(nodeId) {
+  if (!nodeId) fail("Usage: delete-discussion-comment <node-id>");
+  const result = ghGraphQL(`mutation { deleteDiscussionComment(input: { id: "${nodeId}" }) { comment { id } } }`);
+  if (result?.errors) {
+    fail(`Failed to delete discussion comment: ${JSON.stringify(result.errors)}`);
+  }
+  console.log(JSON.stringify({ ok: true, deleted_node_id: nodeId }));
+}
+
+/**
+ * recreate-discussion-comment <discussion-node-id> <body-file>
+ * Create a new discussion comment via GraphQL.
+ */
+function cmdRecreateDiscussionComment(discussionNodeId, bodyFile) {
+  if (!discussionNodeId || !bodyFile) fail("Usage: recreate-discussion-comment <discussion-node-id> <body-file>");
+  if (!fs.existsSync(bodyFile)) fail(`File not found: ${bodyFile}`);
+
+  const body = fs.readFileSync(bodyFile, "utf8");
+  // Escape for GraphQL string literal
+  const escapedBody = body.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r/g, "\\r").replace(/\n/g, "\\n");
+  const result = ghGraphQL(`mutation { addDiscussionComment(input: { discussionId: "${discussionNodeId}", body: "${escapedBody}" }) { comment { id url } } }`);
+  if (result?.errors) {
+    fail(`Failed to create discussion comment: ${JSON.stringify(result.errors)}`);
+  }
+  const newComment = result?.data?.addDiscussionComment?.comment;
+  console.log(
+    JSON.stringify({
+      ok: true,
+      node_id: newComment?.id,
+      html_url: newComment?.url,
+    }),
+  );
+}
+
+/**
  * recreate-comment <issue-number> <body-file>
  * Create a new comment from a file.
  */
@@ -321,7 +431,8 @@ function cmdNotify(issueNumber, author, locationType, secretTypes) {
   if (
     locationType === "issue_comment" ||
     locationType === "pull_request_comment" ||
-    locationType === "pull_request_review_comment"
+    locationType === "pull_request_review_comment" ||
+    locationType === "discussion_comment"
   ) {
     locationDesc = "your comment";
     actionDesc = "The affected comment has been removed and replaced with a redacted version.";
@@ -355,6 +466,25 @@ function cmdNotify(issueNumber, author, locationType, secretTypes) {
     .filter((line) => line !== undefined)
     .join("\n");
 
+  // Discussion comments must be notified via GraphQL
+  if (locationType === "discussion_comment") {
+    const escapedBody = body.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r/g, "\\r").replace(/\n/g, "\\n");
+    const result = ghGraphQL(`mutation { addDiscussionComment(input: { discussionId: "${issueNumber}", body: "${escapedBody}" }) { comment { id url } } }`);
+    if (result?.errors) {
+      fail(`Failed to post discussion notification: ${JSON.stringify(result.errors)}`);
+    }
+    const newComment = result?.data?.addDiscussionComment?.comment;
+    console.log(
+      JSON.stringify({
+        ok: true,
+        node_id: newComment?.id,
+        html_url: newComment?.url,
+      }),
+    );
+    return;
+  }
+
+  // Issue/PR comments via REST
   const bodyFile = tmpFile("notify.md");
   fs.writeFileSync(bodyFile, body);
 
@@ -508,7 +638,9 @@ const commands = {
   "fetch-content": () => cmdFetchContent(args[0]),
   "redact-body": () => cmdRedactBody(args[0], args[1], args[2]),
   "delete-comment": () => cmdDeleteComment(args[0]),
+  "delete-discussion-comment": () => cmdDeleteDiscussionComment(args[0]),
   "recreate-comment": () => cmdRecreateComment(args[0], args[1]),
+  "recreate-discussion-comment": () => cmdRecreateDiscussionComment(args[0], args[1]),
   notify: () => cmdNotify(args[0], args[1], args[2], args[3]),
   resolve: () => cmdResolve(args[0], args[1], args[2]),
   "list-open": () => cmdListOpen(),
@@ -525,7 +657,9 @@ if (!command || !commands[command]) {
       "  fetch-content '<location-json>'   Fetch content for a location",
       "  redact-body <issue|pr> <n> <file> PATCH body with redacted file",
       "  delete-comment <comment-id>       Delete a comment",
+      "  delete-discussion-comment <node-id> Delete a discussion comment (GraphQL)",
       "  recreate-comment <issue-n> <file> Create replacement comment",
+      "  recreate-discussion-comment <disc-node-id> <file> Create discussion comment (GraphQL)",
       "  notify <n> <author> <type> <types> Post notification",
       "  resolve <n> [resolution] [comment] Close alert",
       "  list-open                          List open alerts",
