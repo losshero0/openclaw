@@ -29,6 +29,7 @@ import type {
   LogEntry,
   LogLevel,
   ChatModelOverride,
+  ModelAuthStatusResult,
   ModelCatalogEntry,
   NostrProfile,
   PresenceEntry,
@@ -328,6 +329,9 @@ export type AppViewState = {
     healthLoading: boolean;
     healthResult: HealthSummary | null;
     healthError: string | null;
+    modelAuthStatusLoading: boolean;
+    modelAuthStatusResult: ModelAuthStatusResult | null;
+    modelAuthStatusError: string | null;
     debugLoading: boolean;
     debugStatus: StatusSummary | null;
     debugHealth: HealthSummary | null;
