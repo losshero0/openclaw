@@ -241,6 +241,19 @@ export function registerMinimaxProviders(api: OpenClawPluginApi) {
       return apiKey ? { token: apiKey } : null;
     },
     ...HYBRID_ANTHROPIC_OPENAI_REPLAY_HOOKS,
+    // MiniMax's Anthropic-compatible API generates its own tool call IDs and
+    // rejects tool results if the echoed ID doesn't match exactly. Disable
+    // tool call ID sanitization so IDs roundtrip verbatim.
+    buildReplayPolicy: (ctx) => {
+      const base = HYBRID_ANTHROPIC_OPENAI_REPLAY_HOOKS.buildReplayPolicy?.(ctx);
+      if (!base) {
+        return base;
+      }
+      if (ctx.modelApi === "anthropic-messages") {
+        return { ...base, sanitizeToolCallIds: false };
+      }
+      return base;
+    },
     ...MINIMAX_FAST_MODE_STREAM_HOOKS,
     resolveReasoningOutputMode: () => resolveMinimaxReasoningOutputMode(),
     isModernModelRef: ({ modelId }) => isMiniMaxModernModelId(modelId),
@@ -290,6 +303,19 @@ export function registerMinimaxProviders(api: OpenClawPluginApi) {
       },
     ],
     ...HYBRID_ANTHROPIC_OPENAI_REPLAY_HOOKS,
+    // MiniMax's Anthropic-compatible API generates its own tool call IDs and
+    // rejects tool results if the echoed ID doesn't match exactly. Disable
+    // tool call ID sanitization so IDs roundtrip verbatim.
+    buildReplayPolicy: (ctx) => {
+      const base = HYBRID_ANTHROPIC_OPENAI_REPLAY_HOOKS.buildReplayPolicy?.(ctx);
+      if (!base) {
+        return base;
+      }
+      if (ctx.modelApi === "anthropic-messages") {
+        return { ...base, sanitizeToolCallIds: false };
+      }
+      return base;
+    },
     ...MINIMAX_FAST_MODE_STREAM_HOOKS,
     resolveReasoningOutputMode: () => resolveMinimaxReasoningOutputMode(),
     isModernModelRef: ({ modelId }) => isMiniMaxModernModelId(modelId),
