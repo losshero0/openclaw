@@ -25,8 +25,6 @@ const TOOL_CALL_TAG_NAMES = new Set([
 ]);
 const TOOL_CALL_JSON_PAYLOAD_START_RE =
   /^(?:\s+[A-Za-z_:][-A-Za-z0-9_:.]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))*\s*(?:\r?\n\s*)?[[{]/;
-const TOOL_CALL_XML_PAYLOAD_START_RE =
-  /^\s*(?:\r?\n\s*)?<(?:function|invoke|parameters?|arguments?)\b/i;
 
 function endsInsideQuotedString(text: string, start: number, end: number): boolean {
   let quoteChar: "'" | '"' | null = null;
@@ -109,8 +107,7 @@ function findTagCloseIndex(text: string, start: number): number {
 }
 
 function looksLikeToolCallPayloadStart(text: string, start: number): boolean {
-  const rest = text.slice(start);
-  return TOOL_CALL_JSON_PAYLOAD_START_RE.test(rest) || TOOL_CALL_XML_PAYLOAD_START_RE.test(rest);
+  return TOOL_CALL_JSON_PAYLOAD_START_RE.test(text.slice(start));
 }
 
 function parseToolCallTagAt(text: string, start: number): ParsedToolCallTag | null {
@@ -215,12 +212,10 @@ export function stripToolCallXmlTags(text: string): string {
         idx = Math.max(idx, tag.end - 1);
         continue;
       }
-      const payloadStart = tag.isTruncated ? tag.contentStart : tag.end;
-      const hasToolCallPayloadStart =
-        tag.tagName === "tool_call"
-          ? looksLikeToolCallPayloadStart(text, payloadStart)
-          : TOOL_CALL_JSON_PAYLOAD_START_RE.test(text.slice(payloadStart));
-      if (!tag.isClose && hasToolCallPayloadStart) {
+      if (
+        !tag.isClose &&
+        looksLikeToolCallPayloadStart(text, tag.isTruncated ? tag.contentStart : tag.end)
+      ) {
         inToolCallBlock = true;
         toolCallContentStart = tag.end;
         toolCallBlockTagName = tag.tagName;
@@ -476,6 +471,199 @@ function stripRelevantMemoriesTags(text: string): string {
   return result;
 }
 
+// ---------------------------------------------------------------------------
+// Leaked reasoning preamble detector
+// ---------------------------------------------------------------------------
+
+const CJK_RE = /[\u3400-\u9fff\uf900-\ufaff]/u;
+const SUSPICIOUS_PREAMBLE_QUICK_RE =
+  /<\s*final\b|<\s*think\b|\b(?:let me|i need to|need to|i should|i'm going to|i am going to|now i|supporting evidence|root cause|the user|sophie[, ]|cybera[, ]|shodan[, ]|for the record)\b|[\u3400-\u9fff\uf900-\ufaff]/iu;
+const SUSPICIOUS_LINE_RE =
+  /^\s*(?:[-*]\s+)?(?:let me\b|i need to\b|i should\b|i'm going to\b|i am going to\b|need to\b|sophie[, :]?\b|cybera[, :]?\b|shodan[, :]?\b|for the record\b|now i\b|supporting evidence\b|root cause\b)/iu;
+
+function stripCodeForScoring(text: string): string {
+  const codeRegions = findCodeRegions(text);
+  if (codeRegions.length === 0) {
+    return text;
+  }
+  let result = "";
+  let lastIndex = 0;
+  for (const region of codeRegions) {
+    result += text.slice(lastIndex, region.start);
+    lastIndex = region.end;
+  }
+  result += text.slice(lastIndex);
+  return result;
+}
+
+function scoreSuspiciousPreamble(text: string): number {
+  const scorableText = stripCodeForScoring(text);
+  if (!scorableText.trim()) {
+    return 0;
+  }
+  let score = 0;
+  if (/<\s*think\b|<\s*final\b|chain[- ]of[- ]thought|internal reasoning/iu.test(scorableText)) {
+    score += 3;
+  }
+  const lines = scorableText
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(0, 8);
+  let suspiciousLineCount = 0;
+  for (const line of lines) {
+    if (SUSPICIOUS_LINE_RE.test(line)) {
+      suspiciousLineCount += 1;
+      score += 1;
+    }
+  }
+  if (CJK_RE.test(scorableText)) {
+    // Only apply +2 CJK bonus with stronger evidence (≥2 suspicious lines)
+    // to avoid truncating valid bilingual content with single instructional lines
+    score += suspiciousLineCount >= 2 ? 2 : 1;
+  }
+  if (suspiciousLineCount >= 2) {
+    score += 1;
+  }
+  return score;
+}
+
+function looksUserFacingStart(text: string): boolean {
+  const trimmed = text.trimStart();
+  if (!trimmed) {
+    return false;
+  }
+  if (trimmed.startsWith("```") || /^<\s*(think|final)\b/i.test(trimmed)) {
+    return false;
+  }
+  const firstLine = trimmed.split("\n", 1)[0] ?? "";
+  if (SUSPICIOUS_LINE_RE.test(firstLine)) {
+    return false;
+  }
+  return true;
+}
+
+function hasFencedCode(text: string): boolean {
+  return /^\s*(?:```|~~~)/m.test(text);
+}
+
+function stripLeakedReasoningPreamble(text: string): string {
+  if (!text || !SUSPICIOUS_PREAMBLE_QUICK_RE.test(text)) {
+    return text;
+  }
+
+  const codeRegions = findCodeRegions(text);
+
+  const paragraphBreakRe = /\n{2,}/g;
+  let paragraphMatch: RegExpExecArray | null;
+  let paragraphCount = 0;
+  while ((paragraphMatch = paragraphBreakRe.exec(text)) !== null && paragraphCount < 4) {
+    const splitIndex = paragraphMatch.index + paragraphMatch[0].length;
+    if (isInsideCode(splitIndex, codeRegions)) {
+      continue;
+    }
+    const prefix = text.slice(0, paragraphMatch.index).trim();
+    const suffix = text.slice(splitIndex).trimStart();
+    if (!prefix || !suffix) {
+      continue;
+    }
+    paragraphCount += 1;
+    if (hasFencedCode(prefix)) {
+      continue;
+    }
+    if (scoreSuspiciousPreamble(prefix) >= 3 && looksUserFacingStart(suffix)) {
+      return suffix;
+    }
+  }
+
+  const lineBreakRe = /\n/g;
+  let lineMatch: RegExpExecArray | null;
+  let lineCount = 0;
+  while ((lineMatch = lineBreakRe.exec(text)) !== null && lineCount < 6) {
+    const splitIndex = lineMatch.index + lineMatch[0].length;
+    if (isInsideCode(splitIndex, codeRegions)) {
+      continue;
+    }
+    const prefix = text.slice(0, lineMatch.index);
+    const suffix = text.slice(splitIndex).trimStart();
+    if (!prefix.trim() || !suffix) {
+      continue;
+    }
+    lineCount += 1;
+    if (hasFencedCode(prefix)) {
+      continue;
+    }
+    if (scoreSuspiciousPreamble(prefix) >= 3 && looksUserFacingStart(suffix)) {
+      return suffix;
+    }
+  }
+
+  return text;
+}
+
+// ---------------------------------------------------------------------------
+// Structural contamination detector
+// ---------------------------------------------------------------------------
+
+// Match leaked metadata envelopes: preamble, fenced schema, metadata objects, trailing garbage fence
+const CONTAM_ENVELOPE_RE =
+  /(?:Conversation info[^\n]*\n)?```json[\s\S]*?"schema"[\s\S]*?```[\s\S]*?\{\s*"(?:message_id|sender_id|label|name|username)"[^}]*\}(?:[\s\S]*?```[^\n]*```)?/gs;
+const CONTAM_CSS_RE =
+  /(?:^|\n)\s*(?:[\w.-]+\s*\{\s*)?(?:[a-z-]+\s*:\s*[^;]+;\s*){2,}(?:\}\s*)?(?:\n|$)/gm;
+const CONTAM_FENCE_RE = /```\s*```/g;
+const CONTAM_CODE_DEBRIS_RE = /(?:^|\n)\s*\.\w+\([^)]*\)\)?;?/gm;
+// Footer scrubber: match trigger line + subsequent short lines without sentence-end punctuation
+// Bounded to avoid eating legitimate reply content after footer-like phrases
+const CONTAM_FOOTER_RE =
+  /(?:^|\n)(?:Copyright ©|Powered by|Manage your notification settings)[^\n]*(?:\n(?![A-Z][^\n]*[.!?]["']?\s*$)[^\n]{0,80})*/gim;
+
+function isInsideCodeAt(offset: number, length: number, text: string): boolean {
+  const codeRegions = findCodeRegions(text);
+  for (const region of codeRegions) {
+    if (offset < region.end && offset + length > region.start) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function stripStructuralContamination(text: string): string {
+  if (!text || text.length < 50) {
+    return text;
+  }
+
+  // Always strip envelope matches (they're always contamination, never legitimate code)
+  let result = text.replace(CONTAM_ENVELOPE_RE, "");
+  result = result.replace(CONTAM_CSS_RE, (match, offset) => {
+    if (isInsideCodeAt(offset, match.length, result)) {
+      return match;
+    }
+    return "";
+  });
+  result = result.replace(CONTAM_FENCE_RE, (match, offset) => {
+    if (isInsideCodeAt(offset, match.length, result)) {
+      return match;
+    }
+    return "";
+  });
+  result = result.replace(CONTAM_CODE_DEBRIS_RE, (match, offset) => {
+    if (isInsideCodeAt(offset, match.length, result)) {
+      return match;
+    }
+    return "";
+  });
+  result = result.replace(CONTAM_FOOTER_RE, (match, offset) => {
+    if (isInsideCodeAt(offset, match.length, result)) {
+      return match;
+    }
+    return "";
+  });
+  result = result.replace(/\n{3,}/g, "\n\n");
+  return result.trim();
+}
+
+export { stripStructuralContamination };
+
 export type AssistantVisibleTextSanitizerProfile = "delivery" | "history" | "internal-scaffolding";
 
 type AssistantVisibleTextPipelineOptions = {
@@ -485,6 +673,8 @@ type AssistantVisibleTextPipelineOptions = {
   reasoningMode: ReasoningTagMode;
   reasoningTrim: ReasoningTagTrim;
   stageOrder: "reasoning-first" | "reasoning-last";
+  stripLeakedPreamble?: boolean;
+  stripStructuralContamination?: boolean;
 };
 
 const ASSISTANT_VISIBLE_TEXT_PIPELINE_OPTIONS: Record<
@@ -496,6 +686,8 @@ const ASSISTANT_VISIBLE_TEXT_PIPELINE_OPTIONS: Record<
     reasoningMode: "strict",
     reasoningTrim: "both",
     stageOrder: "reasoning-last",
+    stripLeakedPreamble: true,
+    stripStructuralContamination: true,
   },
   history: {
     finalTrim: "none",
@@ -510,6 +702,8 @@ const ASSISTANT_VISIBLE_TEXT_PIPELINE_OPTIONS: Record<
     reasoningMode: "preserve",
     reasoningTrim: "start",
     stageOrder: "reasoning-first",
+    stripLeakedPreamble: false,
+    stripStructuralContamination: false,
   },
 };
 
@@ -549,11 +743,21 @@ function applyAssistantVisibleTextStagePipeline(
     return cleaned;
   };
 
+  let result: string;
   if (options.stageOrder === "reasoning-first") {
-    return applyFinalTrim(stripNonReasoningStages(stripReasoning(text)));
+    result = stripNonReasoningStages(stripReasoning(text));
+  } else {
+    result = stripReasoning(stripNonReasoningStages(text));
   }
 
-  return applyFinalTrim(stripReasoning(stripNonReasoningStages(text)));
+  if (options.stripLeakedPreamble) {
+    result = stripLeakedReasoningPreamble(result);
+  }
+  if (options.stripStructuralContamination) {
+    result = stripStructuralContamination(result);
+  }
+
+  return applyFinalTrim(result);
 }
 
 export function sanitizeAssistantVisibleTextWithProfile(
