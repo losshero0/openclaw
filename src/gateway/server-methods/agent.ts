@@ -22,7 +22,11 @@ import {
   updateSessionStore,
 } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { getAgentRunContext, registerAgentRunContext } from "../../infra/agent-events.js";
+import {
+  clearAgentRunContext,
+  getAgentRunContext,
+  registerAgentRunContext,
+} from "../../infra/agent-events.js";
 import {
   resolveAgentDeliveryPlan,
   resolveAgentOutboundTarget,
@@ -351,6 +355,16 @@ function dispatchAgentRunFromGateway(params: {
         runId: params.runId,
         error: formatForLog(err),
       });
+    })
+    .finally(() => {
+      // Race-condition guard: finalizeLifecycleEvent in server-chat.ts may call
+      // clearAgentRunContext before .then()/.catch() execute, silently dropping
+      // acceptedAt / startedAt / timeoutPhase / phaseTimings from the response
+      // payload. By clearing here in .finally() — which runs AFTER .then()/.catch()
+      // — we guarantee context is still available when those handlers read it.
+      // clearAgentRunContext is idempotent, so the lifecycle handler's earlier
+      // call (if it wins the race) is a harmless no-op.
+      clearAgentRunContext(params.runId);
     });
 }
 
